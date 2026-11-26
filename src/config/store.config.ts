@@ -5,6 +5,7 @@ export interface PhysicalStoreConfig {
   title: string;
   address: string;
   cityState: string;
+  hours?: string;
   mapsQuery: string;
 }
 
@@ -46,35 +47,37 @@ export interface StoreConfig {
  * contatos, loja física, paleta de cores e textos principais.
  */
 export const STORE_CONFIG: StoreConfig = {
-  name: "Minha Loja",
-  niche: "acessorios", // "moda" | "acessorios"
-  whatsapp: "5531999999999",
-  whatsappDisplay: "(31) 99999-9999",
-  instagramHandle: "@minhaloja",
-  instagramUrl: "https://instagram.com/minhaloja",
+  name: "Maria’s Moda Feminina",
+  niche: "moda", // "moda" | "acessorios"
+  whatsapp: "5531985059116",
+  whatsappDisplay: "(31) 98505-9116",
+  instagramHandle: "@mariassroupaseacessorios",
+  instagramUrl: "https://www.instagram.com/mariassroupaseacessorios/",
   physicalStore: {
-    active: false,
-    title: "Retirada na Loja Física",
-    address: "Rua Exemplo, 123 — Centro",
-    cityState: "Belo Horizonte - MG",
-    mapsQuery: "Rua Exemplo, 123, Centro, Belo Horizonte - MG",
+    active: true,
+    title: "Loja física em Timóteo",
+    address: "Av. Acesita, 264 — Olaria, Timóteo - MG",
+    cityState: "Olaria, Timóteo - MG",
+    hours: "Seg a Sex: 09h às 19h • Sábado: 09h às 13h",
+    mapsQuery: "Av. Acesita, 264 - Olaria, Timóteo - MG",
   },
   theme: {
-    primary: "#C91E7C",
-    primaryHover: "#A71665",
-    secondary: "#EAE1EB",
-    background: "#FFFFFF",
-    surface: "#FAF8FB",
-    foreground: "#3D3533",
-    mutedForeground: "#5C514E",
+    primary: "#141414",
+    primaryHover: "#2E2E2E",
+    secondary: "#E5DFD7",
+    background: "#FAFAFA",
+    surface: "#F2EFEA",
+    foreground: "#141414",
+    mutedForeground: "#5C5852",
   },
   hero: {
-    badge: "Curadoria feita com carinho",
-    title: "Invista em você: peças que são a alma do look!",
+    badge: "14 ANOS REALÇANDO A BELEZA FEMININA • TIMÓTEO - MG",
+    title: "Vista-se com elegância e atitude.",
     subtitle:
-      "Peças selecionadas para realçar o seu estilo em todos os momentos. Atendimento personalizado e envio para todo o Brasil.",
+      "Moda feminina e acessórios selecionados. Retire na loja no bairro Olaria ou aproveite frete grátis para Timóteo e região.",
   },
-  defaultAnnouncement: "Sua primeira compra merece um brilho extra: 10% OFF com PRIMEIRACOMPRA",
+  defaultAnnouncement:
+    "Frete grátis para Timóteo e região • Retire na Av. Acesita, 264 (Olaria) ou peça pelo WhatsApp!",
   tagline: "Seu estilo merece esse destaque.",
   aboutTitle: "Mais que peças, um pouco de você.",
   aboutText:
@@ -154,7 +157,8 @@ export function hasActivePhysicalStore(config: StoreConfig = STORE_CONFIG): bool
 
 export function getPhysicalStoreMapsUrl(store: PhysicalStoreConfig): string {
   const query = store.mapsQuery.trim() || `${store.address}, ${store.cityState}`;
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+  const params = new URLSearchParams({ api: "1", query });
+  return `https://www.google.com/maps/search/?${params.toString()}`;
 }
 
 export function getDefaultBannerAlt(storeName: string = STORE_CONFIG.name): string {

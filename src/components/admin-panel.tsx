@@ -497,7 +497,7 @@ export function AdminPanel() {
           <img
             src="/logo.png"
             alt={STORE_CONFIG.name}
-            className="h-11 sm:h-12 md:h-14 w-auto shrink-0 object-contain"
+            className="h-11 sm:h-12 md:h-14 w-auto shrink-0 object-contain rounded-xl overflow-hidden"
           />
           <div className="flex gap-2 shrink-0">
             <Button

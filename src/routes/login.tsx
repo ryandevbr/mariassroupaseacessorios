@@ -66,7 +66,7 @@ function Login() {
         <img
           src="/logo.png"
           alt={STORE_CONFIG.name}
-          className="h-20 sm:h-24 w-auto mx-auto mb-6 object-contain"
+          className="h-20 sm:h-24 w-auto mx-auto mb-6 object-contain rounded-xl overflow-hidden"
         />
         <LockKeyhole size={22} className="mx-auto text-primary mb-4" />
         <h1 className="text-4xl">Seu espaço de cuidado</h1>

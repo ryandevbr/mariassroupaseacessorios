@@ -62,6 +62,12 @@ describe("White-label STORE_CONFIG and product sizes", () => {
         mapsQuery: "Rua A, 10, BH",
       }),
     ).toContain("google.com/maps/search/?api=1&query=");
+    expect(STORE_CONFIG.physicalStore?.hours).toBe(
+      "Seg a Sex: 09h às 19h • Sábado: 09h às 13h",
+    );
+    expect(getPhysicalStoreMapsUrl(STORE_CONFIG.physicalStore!)).toBe(
+      "https://www.google.com/maps/search/?api=1&query=Av.+Acesita%2C+264+-+Olaria%2C+Tim%C3%B3teo+-+MG",
+    );
   });
 
   it("toggles quick sizes in canonical order and maps Supabase product rows", () => {

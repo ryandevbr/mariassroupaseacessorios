@@ -9,6 +9,7 @@ vi.mock("@/lib/supabase", () => ({
   },
 }));
 
+import { DEFAULT_CATEGORIES, DEFAULT_MATERIALS } from "@/data/catalog";
 import {
   addCatalogOption,
   deleteCatalogOption,
@@ -27,23 +28,15 @@ describe("Catalog options service (fallback local)", () => {
     const categories = options.filter((o) => o.type === "category").map((o) => o.name);
     const materials = options.filter((o) => o.type === "material").map((o) => o.name);
 
-    expect(categories).toEqual(
-      expect.arrayContaining([
-        "Anéis",
-        "Colares",
-        "Brincos",
-        "Pulseiras",
-        "Tornozeleiras",
-        "Conjuntos",
-      ]),
-    );
-    expect(materials).toEqual(expect.arrayContaining(["Prata 925", "Semijoia"]));
+    expect(categories).toEqual(expect.arrayContaining([...DEFAULT_CATEGORIES]));
+    expect(materials).toEqual(expect.arrayContaining([...DEFAULT_MATERIALS]));
   });
 
   it("trims whitespace, blocks empty values, and prevents case-insensitive duplicates", async () => {
     expect(normalizeOptionName("  Aço   Inox  ")).toBe("Aço Inox");
     await expect(addCatalogOption("category", "   ")).rejects.toThrow();
-    await expect(addCatalogOption("category", "anéis")).rejects.toThrow();
+    const existingCategory = DEFAULT_CATEGORIES[0] ?? "Vestidos";
+    await expect(addCatalogOption("category", existingCategory.toLowerCase())).rejects.toThrow();
 
     const added = await addCatalogOption("material", "  Aço Inox ");
     expect(added.name).toBe("Aço Inox");

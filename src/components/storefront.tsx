@@ -19,6 +19,7 @@ import {
   Heart,
   Gift,
   MapPin,
+  Clock,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -101,6 +102,11 @@ export function Storefront() {
   const physicalStore = STORE_CONFIG.physicalStore;
   const hasPhysicalStore = hasActivePhysicalStore();
   const mapsUrl = physicalStore ? getPhysicalStoreMapsUrl(physicalStore) : "";
+  const physicalStoreAddressLine = physicalStore
+    ? physicalStore.cityState && !physicalStore.address.includes(physicalStore.cityState)
+      ? `${physicalStore.address} · ${physicalStore.cityState}`
+      : physicalStore.address
+    : "";
   const whatsappHref = getWhatsappUrl();
   const defaultBannerAlt = getDefaultBannerAlt();
 
@@ -358,7 +364,7 @@ export function Storefront() {
             <img
               src="/logo.png"
               alt={STORE_CONFIG.name}
-              className="h-12 sm:h-14 md:h-16 w-auto max-w-none shrink-0 object-contain"
+              className="h-12 sm:h-14 md:h-16 w-auto max-w-none shrink-0 object-contain rounded-xl overflow-hidden"
             />
           </a>
           <nav className="hidden md:flex justify-center gap-8 text-xs text-muted-foreground">
@@ -466,9 +472,7 @@ export function Storefront() {
                     className="inline-flex gap-1.5 items-center text-[11px] text-muted-foreground hover:text-primary transition-colors"
                   >
                     <MapPin size={14} className="text-primary shrink-0" />
-                    <span>
-                      {physicalStore.address} · {physicalStore.cityState}
-                    </span>
+                    <span>{physicalStoreAddressLine}</span>
                   </a>
                 )}
               </div>
@@ -479,6 +483,18 @@ export function Storefront() {
           <div className="shell grid grid-cols-2 md:grid-cols-4 py-6 gap-5 text-[11px] text-muted-foreground">
             {trustHighlights.map(([Icon, text], i) => {
               const C = Icon;
+              if (hasPhysicalStore && physicalStore && text === physicalStore.title) {
+                return (
+                  <a
+                    key={i}
+                    href="#loja-fisica"
+                    className="flex justify-center items-center gap-2 hover:text-primary transition-colors"
+                  >
+                    <C size={17} className="text-primary shrink-0" />
+                    <span>{text}</span>
+                  </a>
+                );
+              }
               return (
                 <div key={i} className="flex justify-center items-center gap-2">
                   <C size={17} className="text-primary shrink-0" />
@@ -738,23 +754,38 @@ export function Storefront() {
                 </p>
               </div>
               {hasPhysicalStore && physicalStore && (
-                <div>
+                <a
+                  id="loja-fisica"
+                  href={mapsUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={`${physicalStore.title} — abrir endereço no Google Maps`}
+                  className="group block scroll-mt-28 rounded-xl border border-border/60 bg-background/60 p-3 -m-3 transition-colors hover:border-primary/40 hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
                   <MapPin size={21} className="text-primary mb-3" />
-                  <h3 className="text-xl text-foreground">{physicalStore.title}</h3>
+                  <h3 className="text-xl text-foreground group-hover:text-primary transition-colors">
+                    {physicalStore.title}
+                  </h3>
                   <p className="leading-6 mt-2">
                     {physicalStore.address}
-                    <br />
-                    {physicalStore.cityState}
+                    {physicalStore.cityState &&
+                      !physicalStore.address.includes(physicalStore.cityState) && (
+                        <>
+                          <br />
+                          {physicalStore.cityState}
+                        </>
+                      )}
                   </p>
-                  <a
-                    href={mapsUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 text-primary font-medium mt-2.5 hover:underline"
-                  >
+                  {physicalStore.hours && (
+                    <p className="leading-6 mt-1.5 flex items-start gap-1.5 text-foreground/85">
+                      <Clock size={13} className="text-primary shrink-0 mt-1" />
+                      <span>{physicalStore.hours}</span>
+                    </p>
+                  )}
+                  <span className="inline-flex items-center gap-1.5 text-primary font-medium mt-2.5 group-hover:underline">
                     Ver no mapa <ArrowRight size={12} />
-                  </a>
-                </div>
+                  </span>
+                </a>
               )}
               <div>
                 <CreditCard size={21} className="text-primary mb-3" />
@@ -799,7 +830,7 @@ export function Storefront() {
             <img
               src="/logo.png"
               alt={STORE_CONFIG.name}
-              className="h-12 sm:h-14 w-auto object-contain"
+              className="h-12 sm:h-14 w-auto object-contain rounded-xl overflow-hidden"
             />
             {STORE_CONFIG.tagline && (
               <p className="text-[11px] text-muted-foreground mt-3">{STORE_CONFIG.tagline}</p>
@@ -814,8 +845,14 @@ export function Storefront() {
                   rel="noreferrer"
                   className="hover:text-primary transition-colors"
                 >
-                  {physicalStore.address} · {physicalStore.cityState}
+                  {physicalStoreAddressLine}
                 </a>
+                {physicalStore.hours && (
+                  <>
+                    <br />
+                    {physicalStore.hours}
+                  </>
+                )}
                 <br />
                 Enviamos para todo o Brasil · {STORE_CONFIG.whatsappDisplay}
               </>
