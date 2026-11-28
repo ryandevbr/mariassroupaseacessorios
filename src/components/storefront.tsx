@@ -19,13 +19,14 @@ import {
   Heart,
   Gift,
   MapPin,
-  Clock,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import {
+  ACTIVE_STORE_SLUG,
+  NICHE_CATALOG_DEFAULTS,
   STORE_CONFIG,
   getDefaultBannerAlt,
   getMaterialLabel,
@@ -33,6 +34,7 @@ import {
   getWhatsappUrl,
   hasActivePhysicalStore,
   isFashionNiche,
+  isFootwearNiche,
 } from "@/config/store.config";
 import { useStore } from "@/services/storeService";
 import {
@@ -76,7 +78,7 @@ function getDefaultSelectedSize(sizes: string[]): string {
   return "";
 }
 
-const BAG_STORAGE_KEY = "store-bag-v1";
+const BAG_STORAGE_KEY = `store-bag-v1-${ACTIVE_STORE_SLUG}`;
 const PRODUCTS_PER_PAGE = 16;
 
 export function Storefront() {
@@ -98,15 +100,11 @@ export function Storefront() {
   const [slide, setSlide] = useState(0);
 
   const isModa = isFashionNiche();
+  const isCalcados = isFootwearNiche();
   const materialLabel = getMaterialLabel();
   const physicalStore = STORE_CONFIG.physicalStore;
   const hasPhysicalStore = hasActivePhysicalStore();
   const mapsUrl = physicalStore ? getPhysicalStoreMapsUrl(physicalStore) : "";
-  const physicalStoreAddressLine = physicalStore
-    ? physicalStore.cityState && !physicalStore.address.includes(physicalStore.cityState)
-      ? `${physicalStore.address} · ${physicalStore.cityState}`
-      : physicalStore.address
-    : "";
   const whatsappHref = getWhatsappUrl();
   const defaultBannerAlt = getDefaultBannerAlt();
 
@@ -204,12 +202,13 @@ export function Storefront() {
   }
 
   const activeProducts = data.products.filter((p) => p.active);
+  const nicheDefaults = NICHE_CATALOG_DEFAULTS[STORE_CONFIG.niche];
   const dynamicMaterials = mergeOptionValues(
-    materialNames,
+    materialNames.length > 0 ? materialNames : [...nicheDefaults.materials],
     activeProducts.map((p) => p.material),
   );
   const dynamicCategories = mergeOptionValues(
-    categoryNames,
+    categoryNames.length > 0 ? categoryNames : [...nicheDefaults.categories],
     activeProducts.map((p) => p.category),
   );
   const filters = [
@@ -312,24 +311,46 @@ export function Storefront() {
           "Consulte as condições e prazos diretamente em nosso atendimento pelo WhatsApp.",
         ],
       ]
-    : [
-        [
-          "Como cuidar da Prata 925?",
-          "Limpe com flanela macia e guarde em local seco, separada de outras peças.",
-        ],
-        [
-          "Como cuidar das Semijoias?",
-          "Evite perfumes, produtos químicos, banho e piscina. Guarde cada peça individualmente.",
-        ],
-        [
-          "Sobre a garantia",
-          "Consulte as condições e os prazos de cada peça em nosso atendimento pelo WhatsApp.",
-        ],
-      ];
+    : isCalcados
+      ? [
+          [
+            "Como cuidar dos seus calçados?",
+            "Limpe com pano macio levemente umedecido, evite exposição prolongada ao sol e guarde em local arejado.",
+          ],
+          [
+            "Dúvidas sobre numeração e calce?",
+            "Consulte as numerações disponíveis no produto ou fale conosco no WhatsApp para ajuda na escolha ideal.",
+          ],
+          [
+            "Trocas e devoluções",
+            "Consulte as condições e prazos diretamente em nosso atendimento pelo WhatsApp.",
+          ],
+        ]
+      : [
+          [
+            "Como cuidar da Prata 925?",
+            "Limpe com flanela macia e guarde em local seco, separada de outras peças.",
+          ],
+          [
+            "Como cuidar das Semijoias?",
+            "Evite perfumes, produtos químicos, banho e piscina. Guarde cada peça individualmente.",
+          ],
+          [
+            "Sobre a garantia",
+            "Consulte as condições e os prazos de cada peça em nosso atendimento pelo WhatsApp.",
+          ],
+        ];
 
   const trustHighlights: Array<[typeof Truck, string]> = [
     [Truck, "Para todo o Brasil"],
-    [Sparkles, isModa ? "Moda Feminina selecionada" : "Prata 925 & Semijoias"],
+    [
+      Sparkles,
+      isModa
+        ? "Moda Feminina selecionada"
+        : isCalcados
+          ? "Calçados selecionados"
+          : "Prata 925 & Semijoias",
+    ],
     hasPhysicalStore && physicalStore
       ? [MapPin, physicalStore.title]
       : [Heart, "Curadoria feita com carinho"],
@@ -338,7 +359,11 @@ export function Storefront() {
 
   const aboutTitle =
     STORE_CONFIG.aboutTitle ??
-    (isModa ? "Mais que moda, um pouco de você." : "Mais que acessórios, um pouco de você.");
+    (isModa
+      ? "Mais que moda, um pouco de você."
+      : isCalcados
+        ? "Conforto e estilo a cada passo."
+        : "Mais que acessórios, um pouco de você.");
   const aboutText =
     STORE_CONFIG.aboutText ??
     "Nossa curadoria reúne estilo, qualidade e atendimento personalizado com envio para todo o Brasil.";
@@ -364,7 +389,7 @@ export function Storefront() {
             <img
               src="/logo.png"
               alt={STORE_CONFIG.name}
-              className="h-12 sm:h-14 md:h-16 w-auto max-w-none shrink-0 object-contain rounded-xl overflow-hidden"
+              className="h-12 sm:h-14 md:h-16 w-auto max-w-none shrink-0 object-contain"
             />
           </a>
           <nav className="hidden md:flex justify-center gap-8 text-xs text-muted-foreground">
@@ -472,7 +497,9 @@ export function Storefront() {
                     className="inline-flex gap-1.5 items-center text-[11px] text-muted-foreground hover:text-primary transition-colors"
                   >
                     <MapPin size={14} className="text-primary shrink-0" />
-                    <span>{physicalStoreAddressLine}</span>
+                    <span>
+                      {physicalStore.address} · {physicalStore.cityState}
+                    </span>
                   </a>
                 )}
               </div>
@@ -483,18 +510,6 @@ export function Storefront() {
           <div className="shell grid grid-cols-2 md:grid-cols-4 py-6 gap-5 text-[11px] text-muted-foreground">
             {trustHighlights.map(([Icon, text], i) => {
               const C = Icon;
-              if (hasPhysicalStore && physicalStore && text === physicalStore.title) {
-                return (
-                  <a
-                    key={i}
-                    href="#loja-fisica"
-                    className="flex justify-center items-center gap-2 hover:text-primary transition-colors"
-                  >
-                    <C size={17} className="text-primary shrink-0" />
-                    <span>{text}</span>
-                  </a>
-                );
-              }
               return (
                 <div key={i} className="flex justify-center items-center gap-2">
                   <C size={17} className="text-primary shrink-0" />
@@ -534,12 +549,18 @@ export function Storefront() {
           <div className="text-center">
             <p className="eyebrow text-primary mb-3">Encontre seu próximo favorito</p>
             <h2 className="section-title">
-              {isModa ? "Looks para chamar de seus" : "Um brilho para chamar de seu"}
+              {isModa
+                ? "Looks para chamar de seus"
+                : isCalcados
+                  ? "Passos cheios de estilo"
+                  : "Um brilho para chamar de seu"}
             </h2>
             <p className="text-sm text-muted-foreground mt-3">
               {isModa
                 ? "Modelagens atemporais, conforto e estilo em cada detalhe."
-                : "Pequenos detalhes. Grandes encantos."}
+                : isCalcados
+                  ? "Conforto, acabamento e personalidade em cada escolha."
+                  : "Pequenos detalhes. Grandes encantos."}
             </p>
           </div>
           <div className="flex flex-wrap justify-center gap-2 mt-8">
@@ -754,38 +775,23 @@ export function Storefront() {
                 </p>
               </div>
               {hasPhysicalStore && physicalStore && (
-                <a
-                  id="loja-fisica"
-                  href={mapsUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label={`${physicalStore.title} — abrir endereço no Google Maps`}
-                  className="group block scroll-mt-28 rounded-xl border border-border/60 bg-background/60 p-3 -m-3 transition-colors hover:border-primary/40 hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
+                <div>
                   <MapPin size={21} className="text-primary mb-3" />
-                  <h3 className="text-xl text-foreground group-hover:text-primary transition-colors">
-                    {physicalStore.title}
-                  </h3>
+                  <h3 className="text-xl text-foreground">{physicalStore.title}</h3>
                   <p className="leading-6 mt-2">
                     {physicalStore.address}
-                    {physicalStore.cityState &&
-                      !physicalStore.address.includes(physicalStore.cityState) && (
-                        <>
-                          <br />
-                          {physicalStore.cityState}
-                        </>
-                      )}
+                    <br />
+                    {physicalStore.cityState}
                   </p>
-                  {physicalStore.hours && (
-                    <p className="leading-6 mt-1.5 flex items-start gap-1.5 text-foreground/85">
-                      <Clock size={13} className="text-primary shrink-0 mt-1" />
-                      <span>{physicalStore.hours}</span>
-                    </p>
-                  )}
-                  <span className="inline-flex items-center gap-1.5 text-primary font-medium mt-2.5 group-hover:underline">
+                  <a
+                    href={mapsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 text-primary font-medium mt-2.5 hover:underline"
+                  >
                     Ver no mapa <ArrowRight size={12} />
-                  </span>
-                </a>
+                  </a>
+                </div>
               )}
               <div>
                 <CreditCard size={21} className="text-primary mb-3" />
@@ -797,7 +803,7 @@ export function Storefront() {
               <div>
                 <ShieldCheck size={21} className="text-primary mb-3" />
                 <h3 className="text-xl text-foreground">
-                  {isModa ? "Cuidados e atendimento" : "Cuidados e garantia"}
+                  {isModa || isCalcados ? "Cuidados e atendimento" : "Cuidados e garantia"}
                 </h3>
                 {careItems.map(([question, answer]) => (
                   <details key={question} className="border-b py-3">
@@ -830,7 +836,7 @@ export function Storefront() {
             <img
               src="/logo.png"
               alt={STORE_CONFIG.name}
-              className="h-12 sm:h-14 w-auto object-contain rounded-xl overflow-hidden"
+              className="h-12 sm:h-14 w-auto object-contain"
             />
             {STORE_CONFIG.tagline && (
               <p className="text-[11px] text-muted-foreground mt-3">{STORE_CONFIG.tagline}</p>
@@ -845,14 +851,8 @@ export function Storefront() {
                   rel="noreferrer"
                   className="hover:text-primary transition-colors"
                 >
-                  {physicalStoreAddressLine}
+                  {physicalStore.address} · {physicalStore.cityState}
                 </a>
-                {physicalStore.hours && (
-                  <>
-                    <br />
-                    {physicalStore.hours}
-                  </>
-                )}
                 <br />
                 Enviamos para todo o Brasil · {STORE_CONFIG.whatsappDisplay}
               </>
@@ -1053,7 +1053,7 @@ export function Storefront() {
             Sua sacola <span className="text-primary">({count})</span>
           </DialogTitle>
           <DialogDescription className="text-xs mt-2">
-            {isModa
+            {isModa || isCalcados
               ? "Suas escolhas favoritas prontas para finalizar."
               : "Um brilho especial está a caminho."}
           </DialogDescription>

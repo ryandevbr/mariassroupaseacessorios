@@ -16,13 +16,24 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
-  QUICK_SIZES,
+  NICHE_CATALOG_DEFAULTS,
   STORE_CONFIG,
   getMaterialLabel,
+  getQuickSizesForNiche,
   isFashionNiche,
+  isFootwearNiche,
+  supportsSizes,
   toggleQuickSize,
 } from "@/config/store.config";
-import { DEFAULT_CATEGORIES, DEFAULT_MATERIALS, money, type Product } from "@/data/catalog";
+import { money, type Product } from "@/data/catalog";
+import {
+  BATCH_RETRY_ROUNDS,
+  NICHE_FALLBACK_DEMO_PRICE,
+  buildDemoPromoPricing,
+  formatRetryCountdownMessage,
+  toCommercialPrice,
+  type RetryCountdownState,
+} from "@/lib/batch-retry";
 import { normalizeImageFile } from "@/lib/normalize-image";
 import { analyzeProductWithAi } from "@/services/aiProductService";
 import { optionLookupKey } from "@/services/catalogOptionsService";
@@ -43,64 +54,55 @@ interface BatchItem {
   originalName: string;
   previewUrl: string;
   status: BatchItemStatus;
-  attempt?: number;
-  uploadedImageUrl?: string;
-  error?: string;
-  productName?: string;
-  resolvedCategory?: string;
-  resolvedMaterial?: string;
+  attempt?: number | undefined;
+  uploadedImageUrl?: string | undefined;
+  error?: string | undefined;
+  productName?: string | undefined;
+  resolvedCategory?: string | undefined;
+  resolvedMaterial?: string | undefined;
+  resolvedPrice?: number | undefined;
+  resolvedSalePrice?: number | undefined;
+  resolvedIsOnSale?: boolean | undefined;
 }
 
-interface BatchPassConfig {
-  attempt: 1 | 2 | 3;
-  waitSecondsBeforePass: number;
-  itemDelayMs: number;
-}
-
-interface RetryCountdownState {
-  nextAttempt: 2 | 3;
-  secondsLeft: number;
-  failedCount: number;
-}
-
-interface BatchImportDialogProps {
+export interface BatchImportDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   categoryNames: string[];
   materialNames: string[];
   saveProduct: (product: Product) => Promise<void>;
+  /** Opcional para testes: sobrescreve a duração de 1 segundo da contagem regressiva e intervalos */
+  timingScale?: number;
+  /** Opcional para testes: sobrescreve STORE_CONFIG.enableAiDemoPricing */
+  enableAiDemoPricing?: boolean;
 }
-
-const MAX_AUTO_ATTEMPTS = 3;
-const BATCH_PASS_CONFIGS: readonly BatchPassConfig[] = [
-  { attempt: 1, waitSecondsBeforePass: 0, itemDelayMs: 800 },
-  { attempt: 2, waitSecondsBeforePass: 5, itemDelayMs: 1200 },
-  { attempt: 3, waitSecondsBeforePass: 8, itemDelayMs: 1500 },
-];
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function sleepInterruptible(
-  ms: number,
-  shouldStop: () => boolean,
-  stepMs = 100,
-): Promise<boolean> {
+async function waitInterruptible(ms: number, shouldStop: () => boolean): Promise<void> {
+  if (ms <= 0) return;
+  const stepMs = Math.min(100, ms);
   let elapsed = 0;
-  while (elapsed < ms) {
-    if (shouldStop()) return false;
+  while (elapsed < ms && !shouldStop()) {
     const chunk = Math.min(stepMs, ms - elapsed);
     await sleep(chunk);
     elapsed += chunk;
   }
-  return !shouldStop();
 }
 
 function fallbackProductName(filename: string): string {
   const withoutExt = filename.replace(/\.[^.]+$/, "").trim();
   const cleaned = withoutExt.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
-  return cleaned || (isFashionNiche() ? `Peça ${STORE_CONFIG.name}` : `Acessório ${STORE_CONFIG.name}`);
+  return (
+    cleaned ||
+    (isFashionNiche()
+      ? `Peça ${STORE_CONFIG.name}`
+      : isFootwearNiche()
+        ? `Calçado ${STORE_CONFIG.name}`
+        : `Acessório ${STORE_CONFIG.name}`)
+  );
 }
 
 function matchCatalogOption(
@@ -118,9 +120,14 @@ export function BatchImportDialog({
   categoryNames,
   materialNames,
   saveProduct,
+  timingScale = 1,
+  enableAiDemoPricing = STORE_CONFIG.enableAiDemoPricing,
 }: BatchImportDialogProps) {
+  const demoPricingEnabled = enableAiDemoPricing === true;
   const [step, setStep] = useState<BatchStep>(1);
   const [price, setPrice] = useState<string>("");
+  const [useAiPricing, setUseAiPricing] = useState<boolean>(demoPricingEnabled);
+  const [simulatePromo, setSimulatePromo] = useState<boolean>(demoPricingEnabled);
   const [selectedCategory, setSelectedCategory] = useState<string>("");
   const [selectedMaterial, setSelectedMaterial] = useState<string>("");
   const [selectedSizes, setSelectedSizes] = useState<string[]>([]);
@@ -128,13 +135,18 @@ export function BatchImportDialog({
   const [items, setItems] = useState<BatchItem[]>([]);
   const [converting, setConverting] = useState<{ current: number; total: number } | null>(null);
   const [isRunning, setIsRunning] = useState<boolean>(false);
-  const [currentAttempt, setCurrentAttempt] = useState<number>(0);
-  const [lastCompletedAttempt, setLastCompletedAttempt] = useState<number>(0);
+  const [currentAttempt, setCurrentAttempt] = useState<number>(1);
   const [retryCountdown, setRetryCountdown] = useState<RetryCountdownState | null>(null);
-  const [runCompleted, setRunCompleted] = useState<boolean>(false);
-  const [wasPaused, setWasPaused] = useState<boolean>(false);
 
-  const isModa = isFashionNiche();
+  const aiPricingActive = demoPricingEnabled && useAiPricing;
+  const simulatePromoActive = demoPricingEnabled && simulatePromo;
+  const showSizes = supportsSizes();
+  const availableQuickSizes = getQuickSizesForNiche();
+  const nicheDefaults = NICHE_CATALOG_DEFAULTS[STORE_CONFIG.niche];
+  const effectiveCategoryNames =
+    categoryNames.length > 0 ? categoryNames : [...nicheDefaults.categories];
+  const effectiveMaterialNames =
+    materialNames.length > 0 ? materialNames : [...nicheDefaults.materials];
   const materialLabel = getMaterialLabel();
 
   const itemsRef = useRef<BatchItem[]>([]);
@@ -166,8 +178,8 @@ export function BatchImportDialog({
 
   const parsedPrice = Number(price.replace(",", "."));
   const hasValidPrice = Number.isFinite(parsedPrice) && parsedPrice > 0;
+  const canProceedStep1 = aiPricingActive || hasValidPrice;
 
-  const isBusy = isRunning || retryCountdown !== null;
   const doneCount = items.filter((item) => item.status === "done").length;
   const failedCount = items.filter((item) => item.status === "failed").length;
   const waitingRetryCount = items.filter((item) => item.status === "waiting_retry").length;
@@ -193,29 +205,34 @@ export function BatchImportDialog({
     cancelRequestedRef.current = false;
     setStep(1);
     setPrice("");
+    setUseAiPricing(demoPricingEnabled);
+    setSimulatePromo(demoPricingEnabled);
     setSelectedCategory("");
     setSelectedMaterial("");
     setSelectedSizes([]);
     setAutoPublish(true);
     setConverting(null);
     setIsRunning(false);
-    setCurrentAttempt(0);
-    setLastCompletedAttempt(0);
+    setCurrentAttempt(1);
     setRetryCountdown(null);
-    setRunCompleted(false);
-    setWasPaused(false);
     clearAllItems();
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
-      if (isBusy || converting) {
-        toast.info("Aguarde o fim do processamento do lote ou pause a fila antes de fechar.");
+      if (isRunning || converting) {
+        toast.info("Aguarde ou pause a fila antes de fechar.");
         return;
       }
       resetModal();
     }
     onOpenChange(nextOpen);
+  };
+
+  const applyItems = (updater: (prev: BatchItem[]) => BatchItem[]) => {
+    const next = updater(itemsRef.current);
+    itemsRef.current = next;
+    setItems(next);
   };
 
   const handleFilesSelected = async (fileList: FileList | null) => {
@@ -244,11 +261,7 @@ export function BatchImportDialog({
           previewUrl,
           status: "queued",
         };
-        setItems((prev) => {
-          const updated = [...prev, nextItem];
-          itemsRef.current = updated;
-          return updated;
-        });
+        applyItems((prev) => [...prev, nextItem]);
         addedCount += 1;
       } catch (err) {
         failedConversions += 1;
@@ -273,8 +286,8 @@ export function BatchImportDialog({
   };
 
   const removeItem = (id: string) => {
-    if (isBusy) return;
-    setItems((prev) => {
+    if (isRunning) return;
+    applyItems((prev) => {
       const target = prev.find((item) => item.id === id);
       if (target) {
         if (target.status !== "done" && target.uploadedImageUrl) {
@@ -283,315 +296,282 @@ export function BatchImportDialog({
         URL.revokeObjectURL(target.previewUrl);
         objectUrlsRef.current.delete(target.previewUrl);
       }
-      const updated = prev.filter((item) => item.id !== id);
-      itemsRef.current = updated;
-      return updated;
+      return prev.filter((item) => item.id !== id);
     });
   };
 
   const updateItem = (id: string, updater: (item: BatchItem) => BatchItem) => {
-    setItems((prev) => {
-      const updated = prev.map((item) => (item.id === id ? updater(item) : item));
-      itemsRef.current = updated;
-      return updated;
-    });
+    applyItems((prev) => prev.map((item) => (item.id === id ? updater(item) : item)));
   };
 
-  const runCountdown = async (
-    seconds: number,
-    nextAttempt: 2 | 3,
-    failedCountForRound: number,
-  ): Promise<boolean> => {
-    for (let remaining = seconds; remaining > 0; remaining--) {
-      if (cancelRequestedRef.current || !mountedRef.current) {
-        return false;
-      }
-      setRetryCountdown({
-        nextAttempt,
-        secondsLeft: remaining,
-        failedCount: failedCountForRound,
-      });
-      const completedSecond = await sleepInterruptible(
-        1000,
-        () => cancelRequestedRef.current || !mountedRef.current,
-      );
-      if (!completedSecond) {
-        return false;
-      }
-    }
-    if (mountedRef.current) {
-      setRetryCountdown(null);
-    }
-    return !cancelRequestedRef.current && mountedRef.current;
-  };
+  const runQueue = async (initialTargetIds: string[]) => {
+    if (isRunning || initialTargetIds.length === 0) return;
 
-  const runQueue = async (targetIds: string[]) => {
-    if (isRunning || targetIds.length === 0) return;
-
-    // Never reprocess items already published in previous passes
-    const startingIds = targetIds.filter((id) => {
-      const existing = itemsRef.current.find((item) => item.id === id);
-      return Boolean(existing && existing.status !== "done");
+    // Garante que itens já publicados em passagens anteriores nunca sejam duplicados
+    let currentRoundIds = initialTargetIds.filter((id) => {
+      const found = itemsRef.current.find((item) => item.id === id);
+      return found != null && found.status !== "done";
     });
-    if (startingIds.length === 0) return;
+    if (currentRoundIds.length === 0) return;
 
     cancelRequestedRef.current = false;
     setIsRunning(true);
-    setRunCompleted(false);
-    setWasPaused(false);
     setRetryCountdown(null);
     setCurrentAttempt(1);
 
-    const defaultCategory =
-      !isModa && categoryNames.includes("Brincos")
-        ? "Brincos"
-        : (categoryNames[0] ?? DEFAULT_CATEGORIES[0] ?? "");
-    const defaultMaterial =
-      !isModa && materialNames.includes("Semijoia")
-        ? "Semijoia"
-        : (materialNames[0] ?? DEFAULT_MATERIALS[0] ?? "");
+    const defaultCategory = effectiveCategoryNames[0] ?? nicheDefaults.categories[0] ?? "";
+    const defaultMaterial = effectiveMaterialNames[0] ?? nicheDefaults.materials[0] ?? "";
+    const safeScale = Math.max(0, timingScale);
+    const shouldStop = () => cancelRequestedRef.current || !mountedRef.current;
 
-    // Reset target items back to queued before processing, preserving uploadedImageUrl if already uploaded
-    const targetSet = new Set(startingIds);
-    setItems((prev) => {
-      const updated = prev.map((item) =>
-        targetSet.has(item.id)
+    // Reseta os itens alvo para a fila antes da 1ª passagem, preservando uploadedImageUrl se já enviada
+    const initialSet = new Set(currentRoundIds);
+    applyItems((prev) =>
+      prev.map((item) =>
+        initialSet.has(item.id) && item.status !== "done"
           ? {
-              id: item.id,
-              file: item.file,
-              originalName: item.originalName,
-              previewUrl: item.previewUrl,
-              ...(item.uploadedImageUrl ? { uploadedImageUrl: item.uploadedImageUrl } : {}),
+              ...item,
               status: "queued" as const,
+              attempt: 1,
+              error: undefined,
             }
           : item,
-      );
-      itemsRef.current = updated;
-      return updated;
-    });
+      ),
+    );
 
-    let totalDoneInRun = 0;
-    let remainingIds = [...startingIds];
-    let highestAttemptRun = 1;
+    let totalPublishedInRun = 0;
+    let recoveredInRetries = 0;
 
-    try {
-      for (const pass of BATCH_PASS_CONFIGS) {
-        if (remainingIds.length === 0 || cancelRequestedRef.current || !mountedRef.current) {
+    for (const round of BATCH_RETRY_ROUNDS) {
+      if (shouldStop() || currentRoundIds.length === 0) break;
+
+      if (round.waitSecondsBeforeRound > 0) {
+        const roundSet = new Set(currentRoundIds);
+        applyItems((prev) =>
+          prev.map((item) =>
+            roundSet.has(item.id) && item.status !== "done"
+              ? {
+                  ...item,
+                  status: "waiting_retry" as const,
+                  attempt: round.attempt,
+                }
+              : item,
+          ),
+        );
+
+        const nextAttempt = round.attempt as 2 | 3;
+        for (let secondsLeft = round.waitSecondsBeforeRound; secondsLeft >= 1; secondsLeft--) {
+          if (shouldStop()) break;
+          setRetryCountdown({
+            nextAttempt,
+            maxAttempts: round.maxAttempts,
+            secondsLeft,
+            failedCount: currentRoundIds.length,
+          });
+          await waitInterruptible(1000 * safeScale, shouldStop);
+        }
+
+        if (mountedRef.current) {
+          setRetryCountdown(null);
+        }
+
+        if (shouldStop()) {
+          if (mountedRef.current) {
+            applyItems((prev) =>
+              prev.map((item) =>
+                item.status === "waiting_retry" ? { ...item, status: "failed" as const } : item,
+              ),
+            );
+          }
           break;
         }
+      }
 
-        if (pass.waitSecondsBeforePass > 0) {
-          const retrySet = new Set(remainingIds);
-          setItems((prev) => {
-            const updated = prev.map((item) =>
-              retrySet.has(item.id) && item.status !== "done"
-                ? {
-                    ...item,
-                    status: "waiting_retry" as const,
-                  }
-                : item,
-            );
-            itemsRef.current = updated;
-            return updated;
+      setCurrentAttempt(round.attempt);
+      const nextRoundFailedIds: string[] = [];
+
+      for (let i = 0; i < currentRoundIds.length; i++) {
+        if (shouldStop()) break;
+        const itemId = currentRoundIds[i];
+        if (!itemId) continue;
+
+        const currentItem = itemsRef.current.find((item) => item.id === itemId);
+        if (!currentItem || currentItem.status === "done") continue;
+
+        updateItem(itemId, (item) => ({
+          ...item,
+          status: "analyzing",
+          attempt: round.attempt,
+          error: undefined,
+        }));
+
+        let uploadedImageUrl = currentItem.uploadedImageUrl ?? "";
+        try {
+          const analysis = await analyzeProductWithAi({
+            file: currentItem.file,
+            availableCategories: effectiveCategoryNames,
+            availableMaterials: effectiveMaterialNames,
+            niche: STORE_CONFIG.niche,
+            estimatePrice: aiPricingActive,
           });
 
-          const countdownFinished = await runCountdown(
-            pass.waitSecondsBeforePass,
-            pass.attempt as 2 | 3,
-            remainingIds.length,
-          );
-          if (!countdownFinished) {
-            break;
-          }
-        }
+          if (!mountedRef.current) break;
 
-        highestAttemptRun = pass.attempt;
-        if (mountedRef.current) {
-          setCurrentAttempt(pass.attempt);
-        }
-
-        const nextFailedIds: string[] = [];
-
-        for (let i = 0; i < remainingIds.length; i++) {
-          if (cancelRequestedRef.current || !mountedRef.current) break;
-          const itemId = remainingIds[i];
-          if (!itemId) continue;
-
-          const currentItem = itemsRef.current.find((item) => item.id === itemId);
-          if (!currentItem || currentItem.status === "done") continue;
-
-          updateItem(itemId, (item) => ({
-            id: item.id,
-            file: item.file,
-            originalName: item.originalName,
-            previewUrl: item.previewUrl,
-            ...(item.uploadedImageUrl ? { uploadedImageUrl: item.uploadedImageUrl } : {}),
-            attempt: pass.attempt,
-            status: "analyzing",
+          const resolvedCategory =
+            selectedCategory ||
+            matchCatalogOption(analysis.category, effectiveCategoryNames) ||
+            defaultCategory;
+          const resolvedMaterial =
+            selectedMaterial ||
+            matchCatalogOption(analysis.material, effectiveMaterialNames) ||
+            defaultMaterial;
+          const resolvedName =
+            analysis.name.trim() || fallbackProductName(currentItem.originalName);
+          const characteristics = analysis.characteristics.map((row) => ({
+            attribute: row.label,
+            value: row.value,
           }));
 
-          let imageUrlForItem = currentItem.uploadedImageUrl ?? "";
-          let newlyUploadedUrl = "";
-          let savedSuccessfully = false;
+          const resolvedPrice = aiPricingActive
+            ? typeof analysis.estimatedPrice === "number" &&
+              Number.isFinite(analysis.estimatedPrice) &&
+              analysis.estimatedPrice > 0
+              ? toCommercialPrice(analysis.estimatedPrice)
+              : hasValidPrice
+                ? toCommercialPrice(parsedPrice)
+                : NICHE_FALLBACK_DEMO_PRICE[STORE_CONFIG.niche]
+            : parsedPrice;
 
-          try {
-            const analysis = await analyzeProductWithAi({
-              file: currentItem.file,
-              availableCategories: categoryNames,
-              availableMaterials: materialNames,
-              niche: STORE_CONFIG.niche,
-            });
+          const batchIndex = itemsRef.current.findIndex((item) => item.id === itemId);
+          const promoPricing = simulatePromoActive
+            ? buildDemoPromoPricing(resolvedPrice, batchIndex >= 0 ? batchIndex : i)
+            : { is_on_sale: false, sale_price: 0, sale_label: "" };
 
-            if (!mountedRef.current) break;
+          updateItem(itemId, (item) => ({
+            ...item,
+            status: "uploading",
+            attempt: round.attempt,
+            productName: resolvedName,
+            resolvedCategory,
+            resolvedMaterial,
+            resolvedPrice,
+            resolvedSalePrice: promoPricing.sale_price,
+            resolvedIsOnSale: promoPricing.is_on_sale,
+          }));
 
-            const resolvedCategory =
-              selectedCategory ||
-              matchCatalogOption(analysis.category, categoryNames) ||
-              defaultCategory;
-            const resolvedMaterial =
-              selectedMaterial ||
-              matchCatalogOption(analysis.material, materialNames) ||
-              defaultMaterial;
-            const resolvedName =
-              analysis.name.trim() || fallbackProductName(currentItem.originalName);
-            const characteristics = analysis.characteristics.map((row) => ({
-              attribute: row.label,
-              value: row.value,
-            }));
-
-            updateItem(itemId, (item) => ({
-              ...item,
-              status: "uploading",
-              attempt: pass.attempt,
-              productName: resolvedName,
-              resolvedCategory,
-              resolvedMaterial,
-            }));
-
-            if (!imageUrlForItem) {
-              const uploaded = await uploadStoreImage(currentItem.file, "products");
-              imageUrlForItem = uploaded.url;
-              newlyUploadedUrl = uploaded.url;
-
-              if (!mountedRef.current) {
-                void deleteStoreImage(newlyUploadedUrl);
-                break;
-              }
-
-              // Keep uploaded image URL on the item so a retry after saveProduct failure skips re-uploading
+          // Faz upload da imagem para o bucket store-media apenas se ainda não tiver sido enviada
+          if (!uploadedImageUrl) {
+            const uploaded = await uploadStoreImage(currentItem.file, "products");
+            uploadedImageUrl = uploaded.url;
+            if (mountedRef.current) {
               updateItem(itemId, (item) => ({
                 ...item,
-                uploadedImageUrl: imageUrlForItem,
+                uploadedImageUrl,
               }));
             }
-
-            const productToCreate: Product = {
-              id: crypto.randomUUID(),
-              name: resolvedName,
-              sku: "",
-              category: resolvedCategory,
-              material: resolvedMaterial,
-              price: parsedPrice,
-              sale_price: 0,
-              is_on_sale: false,
-              sale_label: "",
-              image_url: imageUrlForItem,
-              description: analysis.description.trim(),
-              active: autoPublish,
-              featured: false,
-              in_stock: true,
-              characteristics,
-              sizes: [...selectedSizes],
-            };
-
-            await saveProduct(productToCreate);
-            savedSuccessfully = true;
-
-            if (!mountedRef.current) break;
-            updateItem(itemId, (item) => ({
-              ...item,
-              status: "done",
-              attempt: pass.attempt,
-              uploadedImageUrl: imageUrlForItem,
-              productName: resolvedName,
-              resolvedCategory,
-              resolvedMaterial,
-            }));
-            totalDoneInRun += 1;
-          } catch (err) {
-            if (!mountedRef.current) {
-              if (newlyUploadedUrl && !savedSuccessfully) {
-                void deleteStoreImage(newlyUploadedUrl);
-              }
-              break;
-            }
-            const message =
-              err instanceof Error ? err.message : "Erro inesperado ao importar esta peça.";
-            updateItem(itemId, (item) => ({
-              ...item,
-              status: "failed",
-              attempt: pass.attempt,
-              ...(imageUrlForItem ? { uploadedImageUrl: imageUrlForItem } : {}),
-              error: message,
-            }));
-            nextFailedIds.push(itemId);
           }
 
-          if (i < remainingIds.length - 1 && !cancelRequestedRef.current && mountedRef.current) {
-            await sleepInterruptible(
-              pass.itemDelayMs,
-              () => cancelRequestedRef.current || !mountedRef.current,
-            );
+          const productToCreate: Product = {
+            id: crypto.randomUUID(),
+            name: resolvedName,
+            sku: "",
+            category: resolvedCategory,
+            material: resolvedMaterial,
+            price: resolvedPrice,
+            sale_price: promoPricing.sale_price,
+            is_on_sale: promoPricing.is_on_sale,
+            sale_label: promoPricing.sale_label,
+            image_url: uploadedImageUrl,
+            description: analysis.description.trim(),
+            active: autoPublish,
+            featured: false,
+            in_stock: true,
+            characteristics,
+            sizes: showSizes ? [...selectedSizes] : [],
+          };
+
+          await saveProduct(productToCreate);
+
+          if (!mountedRef.current) break;
+          updateItem(itemId, (item) => ({
+            ...item,
+            status: "done",
+            attempt: round.attempt,
+            uploadedImageUrl,
+            error: undefined,
+            productName: resolvedName,
+            resolvedCategory,
+            resolvedMaterial,
+            resolvedPrice,
+            resolvedSalePrice: promoPricing.sale_price,
+            resolvedIsOnSale: promoPricing.is_on_sale,
+          }));
+          totalPublishedInRun += 1;
+          if (round.attempt > 1) {
+            recoveredInRetries += 1;
           }
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : "Erro inesperado ao importar esta peça.";
+          if (!mountedRef.current) break;
+          updateItem(itemId, (item) => ({
+            ...item,
+            status: "failed",
+            attempt: round.attempt,
+            uploadedImageUrl: uploadedImageUrl || item.uploadedImageUrl,
+            error: message,
+          }));
+          nextRoundFailedIds.push(itemId);
         }
 
-        remainingIds = nextFailedIds;
+        if (i < currentRoundIds.length - 1 && !shouldStop()) {
+          await waitInterruptible(round.itemDelayMs * safeScale, shouldStop);
+        }
       }
-    } finally {
-      if (mountedRef.current) {
-        if (cancelRequestedRef.current) {
-          setItems((prev) => {
-            const updated = prev.map((item) =>
-              item.status === "waiting_retry"
-                ? { ...item, status: "failed" as const }
-                : item,
-            );
-            itemsRef.current = updated;
-            return updated;
-          });
+
+      if (shouldStop()) {
+        if (mountedRef.current) {
+          applyItems((prev) =>
+            prev.map((item) =>
+              item.status === "waiting_retry" ? { ...item, status: "failed" as const } : item,
+            ),
+          );
         }
+        break;
+      }
 
-        setRetryCountdown(null);
-        setCurrentAttempt(0);
-        setLastCompletedAttempt(highestAttemptRun);
-        setWasPaused(cancelRequestedRef.current);
-        setRunCompleted(true);
-        setIsRunning(false);
+      currentRoundIds = nextRoundFailedIds;
+    }
 
-        const runFailedCount = remainingIds.length;
-        if (cancelRequestedRef.current) {
-          toast.info("Fila pausada. Você pode continuar quando desejar.");
-        } else if (runFailedCount === 0 && totalDoneInRun > 0) {
+    if (mountedRef.current) {
+      setRetryCountdown(null);
+      setIsRunning(false);
+      const remainingFailed = itemsRef.current.filter((item) => item.status === "failed").length;
+
+      if (cancelRequestedRef.current) {
+        toast.info("Fila pausada. Você pode continuar ou reprocessar quando desejar.");
+      } else if (remainingFailed === 0 && totalPublishedInRun > 0) {
+        if (recoveredInRetries > 0) {
           toast.success(
-            totalDoneInRun === 1
-              ? highestAttemptRun > 1
-                ? "1 produto importado com sucesso na repescagem automática!"
-                : "1 produto importado com sucesso!"
-              : highestAttemptRun > 1
-                ? `${totalDoneInRun} produtos importados com sucesso após repescagem automática!`
-                : `${totalDoneInRun} produtos importados com sucesso!`,
+            `${totalPublishedInRun} produto(s) importado(s) com sucesso (${recoveredInRetries} recuperado(s) na repescagem automática)!`,
           );
-        } else if (runFailedCount > 0) {
-          toast.error(
-            `${totalDoneInRun} importado(s) e ${runFailedCount} com falha após ${MAX_AUTO_ATTEMPTS} tentativas. Você pode reprocessar as falhas abaixo.`,
+        } else {
+          toast.success(
+            totalPublishedInRun === 1
+              ? "1 produto importado com sucesso!"
+              : `${totalPublishedInRun} produtos importados com sucesso!`,
           );
         }
+      } else if (remainingFailed > 0) {
+        toast.error(
+          `${totalPublishedInRun} importado(s) e ${remainingFailed} com falha após 3 tentativas. Você pode reprocessar as falhas abaixo.`,
+        );
       }
     }
   };
 
   const startBatch = () => {
-    if (!hasValidPrice) {
+    if (!aiPricingActive && !hasValidPrice) {
       toast.error("Informe um preço válido para o lote.");
       setStep(1);
       return;
@@ -630,7 +610,7 @@ export function BatchImportDialog({
         );
       case "waiting_retry":
         return (
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-800">
+          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-700">
             <Clock size={12} className="animate-pulse" />
             Aguardando repescagem...
           </span>
@@ -639,9 +619,7 @@ export function BatchImportDialog({
         return (
           <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-[11px] font-medium text-primary">
             <Loader2 size={12} className="animate-spin" />
-            {(item.attempt ?? 1) > 1
-              ? `Analisando (${item.attempt}/${MAX_AUTO_ATTEMPTS})...`
-              : "Analisando..."}
+            {item.attempt && item.attempt > 1 ? `Analisando (${item.attempt}/3)...` : "Analisando..."}
           </span>
         );
       case "uploading":
@@ -710,13 +688,40 @@ export function BatchImportDialog({
         <div className="overflow-y-auto min-h-0 flex-1 space-y-5 pr-1 py-1">
           {step === 1 && (
             <div className="space-y-4">
+              {demoPricingEnabled && (
+                <div className="space-y-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-primary">
+                    <Sparkles size={14} className="shrink-0" />
+                    <span>Modo Prévia (Demonstração)</span>
+                  </div>
+                  <label className="flex items-center gap-2.5 text-xs text-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={useAiPricing}
+                      onChange={(e) => setUseAiPricing(e.target.checked)}
+                    />
+                    Deixar a IA estimar preços realistas por peça (terminados em ,90)
+                  </label>
+                  <label className="flex items-center gap-2.5 text-xs text-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={simulatePromo}
+                      onChange={(e) => setSimulatePromo(e.target.checked)}
+                    />
+                    Simular etiquetas de promoção em ~25% do lote
+                  </label>
+                </div>
+              )}
+
               <label>
-                Preço único do lote (R$)
+                {aiPricingActive
+                  ? "Preço único do lote (R$ — opcional, usado como fallback)"
+                  : "Preço único do lote (R$)"}
                 <input
                   type="number"
                   min="0"
                   step="0.01"
-                  placeholder="Ex.: 79.90"
+                  placeholder={aiPricingActive ? "Opcional — ex.: 99.90" : "Ex.: 79.90"}
                   value={price}
                   onChange={(e) => setPrice(e.target.value)}
                 />
@@ -730,7 +735,7 @@ export function BatchImportDialog({
                     onChange={(e) => setSelectedCategory(e.target.value)}
                   >
                     <option value="">Deixar a IA identificar por foto</option>
-                    {categoryNames.map((c) => (
+                    {effectiveCategoryNames.map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
@@ -745,7 +750,7 @@ export function BatchImportDialog({
                     onChange={(e) => setSelectedMaterial(e.target.value)}
                   >
                     <option value="">Deixar a IA identificar por foto</option>
-                    {materialNames.map((m) => (
+                    {effectiveMaterialNames.map((m) => (
                       <option key={m} value={m}>
                         {m}
                       </option>
@@ -754,44 +759,48 @@ export function BatchImportDialog({
                 </label>
               </div>
 
-              <div className="space-y-2.5 rounded-lg border bg-muted/25 p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-medium text-foreground">Tamanhos do lote (opcional)</p>
-                  {selectedSizes.length > 0 && (
-                    <button
-                      type="button"
-                      className="text-[11px] font-medium text-muted-foreground hover:text-destructive transition-colors cursor-pointer"
-                      onClick={() => setSelectedSizes([])}
-                    >
-                      Limpar ({selectedSizes.length})
-                    </button>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-2" role="group" aria-label="Tamanhos do lote">
-                  {QUICK_SIZES.map((size) => {
-                    const selected = selectedSizes.includes(size);
-                    return (
+              {showSizes && (
+                <div className="space-y-2.5 rounded-lg border bg-muted/25 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-foreground">
+                      Tamanhos do lote (opcional)
+                    </p>
+                    {selectedSizes.length > 0 && (
                       <button
-                        key={size}
                         type="button"
-                        aria-pressed={selected}
-                        onClick={() => setSelectedSizes((prev) => toggleQuickSize(prev, size))}
-                        className={`min-h-8 min-w-10 rounded-md border px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                          selected
-                            ? "border-primary bg-primary text-primary-foreground"
-                            : "border-border bg-background text-foreground hover:border-primary/60 hover:text-primary"
-                        }`}
+                        className="text-[11px] font-medium text-muted-foreground hover:text-destructive transition-colors cursor-pointer"
+                        onClick={() => setSelectedSizes([])}
                       >
-                        {size}
+                        Limpar ({selectedSizes.length})
                       </button>
-                    );
-                  })}
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2" role="group" aria-label="Tamanhos do lote">
+                    {availableQuickSizes.map((size) => {
+                      const selected = selectedSizes.includes(size);
+                      return (
+                        <button
+                          key={size}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => setSelectedSizes((prev) => toggleQuickSize(prev, size))}
+                          className={`min-h-8 min-w-10 rounded-md border px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                            selected
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border bg-background text-foreground hover:border-primary/60 hover:text-primary"
+                          }`}
+                        >
+                          {size}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    A mesma grade selecionada será aplicada a todas as peças desta fila. Deixe vazio
+                    para itens sem tamanho.
+                  </p>
                 </div>
-                <p className="text-[11px] text-muted-foreground">
-                  A mesma grade selecionada será aplicada a todas as peças desta fila. Deixe vazio
-                  para itens sem tamanho.
-                </p>
-              </div>
+              )}
 
               <label className="flex items-center gap-2.5 rounded-lg border bg-muted/35 px-3.5 py-3 text-xs text-foreground cursor-pointer">
                 <input
@@ -850,7 +859,12 @@ export function BatchImportDialog({
                       {items.length === 1
                         ? "1 foto selecionada"
                         : `${items.length} fotos selecionadas`}{" "}
-                      · {money(parsedPrice)} cada
+                      ·{" "}
+                      {aiPricingActive
+                        ? hasValidPrice
+                          ? `Preços via IA (fallback ${money(toCommercialPrice(parsedPrice))})`
+                          : "Preços estimados via IA"
+                        : `${money(parsedPrice)} cada`}
                     </span>
                     <button
                       type="button"
@@ -899,17 +913,17 @@ export function BatchImportDialog({
           {step === 3 && (
             <div className="space-y-4">
               <div className="rounded-lg border bg-muted/35 p-4 space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="font-medium text-foreground">
                     {retryCountdown
-                      ? `Repescagem automática (Tentativa ${retryCountdown.nextAttempt}/${MAX_AUTO_ATTEMPTS})...`
-                      : isBusy
-                        ? currentAttempt > 1
-                          ? `Reprocessando falhas (Tentativa ${currentAttempt}/${MAX_AUTO_ATTEMPTS})...`
-                          : `Processando fila (${processedCount} de ${items.length})...`
-                        : `Processamento finalizado (${doneCount} de ${items.length} publicados)`}
+                      ? `Repescagem automática (Tentativa ${retryCountdown.nextAttempt}/${retryCountdown.maxAttempts})...`
+                      : isRunning && currentAttempt > 1
+                        ? `Reprocessando automaticamente (Tentativa ${currentAttempt}/3) — ${doneCount} de ${items.length} publicados...`
+                        : isRunning
+                          ? `Processando fila (${processedCount} de ${items.length})...`
+                          : `Processamento finalizado (${doneCount} de ${items.length} publicados)`}
                   </span>
-                  <span className="font-semibold text-primary">{progressPercent}%</span>
+                  <span className="font-semibold text-primary shrink-0">{progressPercent}%</span>
                 </div>
                 <div className="h-2.5 w-full overflow-hidden rounded-full bg-border">
                   <div
@@ -917,55 +931,22 @@ export function BatchImportDialog({
                     style={{ width: `${progressPercent}%` }}
                   />
                 </div>
-                <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
-                  <span>Publicados: {doneCount}</span>
-                  <span>Falhas: {failedCount}</span>
-                  {waitingRetryCount > 0 && <span>Em repescagem: {waitingRetryCount}</span>}
-                  <span>Na fila: {queuedCount}</span>
-                </div>
                 {retryCountdown && (
                   <div
                     role="status"
                     aria-live="polite"
-                    className="flex items-start gap-2.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs text-foreground"
+                    className="flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-800"
                   >
-                    <Clock size={15} className="text-amber-700 shrink-0 mt-0.5 animate-pulse" />
-                    <span className="leading-snug font-medium">
-                      {retryCountdown.nextAttempt === 2
-                        ? `A IA estava ocupada em ${retryCountdown.failedCount} foto(s). Aguardando ${retryCountdown.secondsLeft}s para tentar novamente automaticamente...`
-                        : `Aguardando ${retryCountdown.secondsLeft}s para última tentativa automática em ${retryCountdown.failedCount} foto(s)...`}
-                    </span>
+                    <Clock size={14} className="shrink-0 animate-pulse" />
+                    <span>{formatRetryCountdownMessage(retryCountdown)}</span>
                   </div>
                 )}
-                {!isBusy && runCompleted && !wasPaused && failedCount === 0 && doneCount > 0 && (
-                  <div
-                    role="status"
-                    className="flex items-center gap-2 rounded-md border border-emerald-600/25 bg-emerald-600/10 px-3 py-2 text-xs text-emerald-800"
-                  >
-                    <CheckCircle2 size={14} className="shrink-0" />
-                    <span>
-                      Resumo final: {doneCount}{" "}
-                      {doneCount === 1 ? "peça publicada" : "peças publicadas"} com sucesso
-                      {lastCompletedAttempt > 1
-                        ? ` (recuperado na tentativa ${lastCompletedAttempt}/${MAX_AUTO_ATTEMPTS})`
-                        : ""}
-                      .
-                    </span>
-                  </div>
-                )}
-                {!isBusy && runCompleted && !wasPaused && failedCount > 0 && (
-                  <div
-                    role="status"
-                    className="flex items-start gap-2 rounded-md border border-destructive/25 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-                  >
-                    <AlertCircle size={14} className="shrink-0 mt-0.5" />
-                    <span>
-                      Resumo final: {doneCount} publicada(s) e {failedCount} com falha após{" "}
-                      {MAX_AUTO_ATTEMPTS} tentativas. Use &ldquo;Reprocessar falhas&rdquo; para
-                      tentar novamente.
-                    </span>
-                  </div>
-                )}
+                <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
+                  <span>Publicados: {doneCount}</span>
+                  <span>Falhas: {failedCount}</span>
+                  {waitingRetryCount > 0 && <span>Repescagem: {waitingRetryCount}</span>}
+                  <span>Na fila: {queuedCount}</span>
+                </div>
               </div>
 
               <div className="divide-y rounded-lg border">
@@ -982,8 +963,14 @@ export function BatchImportDialog({
                       </p>
                       <p className="text-[11px] text-muted-foreground truncate mt-0.5">
                         {item.resolvedCategory && item.resolvedMaterial
-                          ? `${item.resolvedCategory} · ${item.resolvedMaterial} · ${money(parsedPrice)}${selectedSizes.length > 0 ? ` · Tam: ${selectedSizes.join(", ")}` : ""}`
-                          : `${money(parsedPrice)} · ${selectedCategory || "Categoria via IA"} · ${selectedMaterial || `${materialLabel} via IA`}${selectedSizes.length > 0 ? ` · Tam: ${selectedSizes.join(", ")}` : ""}`}
+                          ? `${item.resolvedCategory} · ${item.resolvedMaterial} · ${
+                              item.resolvedIsOnSale &&
+                              item.resolvedSalePrice &&
+                              item.resolvedPrice
+                                ? `${money(item.resolvedSalePrice)} (de ${money(item.resolvedPrice)})`
+                                : money(item.resolvedPrice ?? parsedPrice)
+                            }${showSizes && selectedSizes.length > 0 ? ` · Tam: ${selectedSizes.join(", ")}` : ""}`
+                          : `${hasValidPrice ? money(parsedPrice) : "Preço via IA"} · ${selectedCategory || "Categoria via IA"} · ${selectedMaterial || `${materialLabel} via IA`}${showSizes && selectedSizes.length > 0 ? ` · Tam: ${selectedSizes.join(", ")}` : ""}`}
                       </p>
                       {item.status === "done" && !autoPublish && (
                         <p className="text-[10px] text-muted-foreground mt-0.5">
@@ -991,8 +978,8 @@ export function BatchImportDialog({
                         </p>
                       )}
                       {item.status === "waiting_retry" && item.error && (
-                        <p className="text-[11px] text-muted-foreground mt-1 leading-snug">
-                          {item.error}
+                        <p className="text-[11px] text-amber-700 mt-1 leading-snug">
+                          Nova tentativa automática agendada...
                         </p>
                       )}
                       {item.status === "failed" && item.error && (
@@ -1003,7 +990,7 @@ export function BatchImportDialog({
                     </div>
                     <div className="flex flex-col items-end gap-1.5 shrink-0">
                       {renderStatusBadge(item)}
-                      {item.status === "failed" && !isBusy && (
+                      {item.status === "failed" && !isRunning && (
                         <button
                           type="button"
                           onClick={() => void runQueue([item.id])}
@@ -1029,9 +1016,9 @@ export function BatchImportDialog({
               </Button>
               <Button
                 type="button"
-                disabled={!hasValidPrice}
+                disabled={!canProceedStep1}
                 onClick={() => {
-                  if (!hasValidPrice) {
+                  if (!canProceedStep1) {
                     toast.error("Informe um preço válido maior que zero.");
                     return;
                   }
@@ -1069,7 +1056,7 @@ export function BatchImportDialog({
           {step === 3 && (
             <>
               <div className="flex flex-wrap gap-2">
-                {isBusy && (
+                {isRunning && (
                   <Button
                     type="button"
                     variant="outline"
@@ -1080,27 +1067,20 @@ export function BatchImportDialog({
                     Pausar fila
                   </Button>
                 )}
-                {!isBusy && queuedCount > 0 && (
+                {!isRunning && queuedCount > 0 && (
                   <Button type="button" variant="outline" onClick={continueQueued}>
                     Continuar fila ({queuedCount})
                   </Button>
                 )}
-                {!isBusy && failedCount > 0 && (
+                {!isRunning && failedCount > 0 && (
                   <Button type="button" variant="secondary" onClick={retryFailed}>
                     <RotateCcw size={14} />
                     Reprocessar falhas ({failedCount})
                   </Button>
                 )}
               </div>
-              <Button type="button" disabled={isBusy} onClick={() => handleOpenChange(false)}>
-                {isBusy ? (
-                  <>
-                    <Loader2 size={14} className="animate-spin" />
-                    Processando lote...
-                  </>
-                ) : (
-                  "Concluir"
-                )}
+              <Button type="button" disabled={isRunning} onClick={() => handleOpenChange(false)}>
+                {isRunning ? "Processando lote..." : "Concluir"}
               </Button>
             </>
           )}

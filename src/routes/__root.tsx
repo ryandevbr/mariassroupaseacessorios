@@ -14,23 +14,19 @@ import {
   STORE_CONFIG,
   applyStoreTheme,
   buildRootThemeCss,
+  getNicheDisplayName,
 } from "@/config/store.config";
 
 import appCss from "../styles.css?url";
 
-const defaultMetaTitle = `${STORE_CONFIG.name} | Loja Online e Física em Timóteo - MG`;
-const defaultMetaDescription =
-  "14 anos realçando a beleza feminina. Vista-se com elegância e atitude! Frete grátis em Timóteo e região ou retirada na Av. Acesita, 264 - Olaria.";
+const defaultMetaTitle = `${STORE_CONFIG.name} — ${getNicheDisplayName()}`;
+const defaultMetaDescription = STORE_CONFIG.hero.subtitle;
 
 function NotFoundComponent() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
-        <img
-          src="/logo.png"
-          alt={STORE_CONFIG.name}
-          className="brand-logo mx-auto mb-8 rounded-xl overflow-hidden"
-        />
+        <img src="/logo.png" alt={STORE_CONFIG.name} className="brand-logo mx-auto mb-8" />
         <h1 className="text-7xl font-bold text-foreground">404</h1>
         <h2 className="mt-4 text-xl font-semibold text-foreground">
           Esta página não foi encontrada
