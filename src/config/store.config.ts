@@ -1,11 +1,10 @@
-export type StoreNiche = "moda" | "acessorios";
+export type StoreNiche = "acessorios" | "moda" | "calcados";
 
 export interface PhysicalStoreConfig {
   active: boolean;
   title: string;
   address: string;
   cityState: string;
-  hours?: string;
   mapsQuery: string;
 }
 
@@ -26,6 +25,8 @@ export interface StoreHeroConfig {
 }
 
 export interface StoreConfig {
+  /** Identificador único da loja em minúsculas sem espaços (ex.: "patricia-hermogenes-modas") */
+  slug: string;
   name: string;
   niche: StoreNiche;
   whatsapp: string;
@@ -39,16 +40,19 @@ export interface StoreConfig {
   tagline?: string;
   aboutTitle?: string;
   aboutText?: string;
+  enableAiDemoPricing: boolean;
 }
 
 /**
  * Configuração central White-Label da loja.
- * Altere apenas este arquivo para adaptar nome, nicho ("moda" ou "acessorios"),
+ * Altere apenas este arquivo para adaptar slug, nome, nicho ("moda", "calcados" ou "acessorios"),
  * contatos, loja física, paleta de cores e textos principais.
  */
-export const STORE_CONFIG: StoreConfig = {
+export const STORE_CONFIG = {
+  slug: import.meta.env.VITE_STORE_SLUG || "mariassroupaseacessorios",
   name: "Maria’s Moda Feminina",
-  niche: "moda", // "moda" | "acessorios"
+  niche: "moda" as StoreNiche,
+  enableAiDemoPricing: true,
   whatsapp: "5531985059116",
   whatsappDisplay: "(31) 98505-9116",
   instagramHandle: "@mariassroupaseacessorios",
@@ -73,16 +77,12 @@ export const STORE_CONFIG: StoreConfig = {
   hero: {
     badge: "14 ANOS REALÇANDO A BELEZA FEMININA • TIMÓTEO - MG",
     title: "Vista-se com elegância e atitude.",
-    subtitle:
-      "Moda feminina e acessórios selecionados. Retire na loja no bairro Olaria ou aproveite frete grátis para Timóteo e região.",
+    subtitle: "Moda feminina e acessórios selecionados. Retire na loja no bairro Olaria ou aproveite frete grátis para Timóteo e região.",
   },
-  defaultAnnouncement:
-    "Frete grátis para Timóteo e região • Retire na Av. Acesita, 264 (Olaria) ou peça pelo WhatsApp!",
-  tagline: "Seu estilo merece esse destaque.",
-  aboutTitle: "Mais que peças, um pouco de você.",
-  aboutText:
-    "Acreditamos que os detalhes revelam quem você é. Nossa curadoria reúne estilo, qualidade e personalidade para acompanhar o seu cotidiano e os seus momentos mais especiais, com atendimento próximo e envio para todo o Brasil.",
+  defaultAnnouncement: "Frete grátis para Timóteo e região • Retire na Av. Acesita, 264 (Olaria) ou peça pelo WhatsApp!",
 };
+
+export const ACTIVE_STORE_SLUG = STORE_CONFIG.slug.trim().toLowerCase() || "loja-modelo";
 
 export const QUICK_SIZES = [
   "PP",
@@ -99,37 +99,108 @@ export const QUICK_SIZES = [
   "44",
 ] as const;
 
+export const SHOE_SIZES = [
+  "33",
+  "34",
+  "35",
+  "36",
+  "37",
+  "38",
+  "39",
+  "40",
+  "41",
+  "42",
+] as const;
+
+export interface NicheCatalogDefaults {
+  categories: readonly string[];
+  materials: readonly string[];
+}
+
+export const NICHE_CATALOG_DEFAULTS: Record<StoreNiche, NicheCatalogDefaults> = {
+  acessorios: {
+    categories: ["Anéis", "Colares", "Brincos", "Pulseiras", "Tornozeleiras", "Conjuntos"],
+    materials: ["Prata 925", "Semijoia", "Folheado", "Aço Inox", "Bijuteria Fina"],
+  },
+  moda: {
+    categories: [
+      "Vestidos",
+      "Conjuntos",
+      "Blusas & Croppeds",
+      "Calças",
+      "Shorts & Saias",
+      "Macaquinhos & Macacões",
+      "Tricot & Inverno",
+      "Moda Praia",
+    ],
+    materials: [
+      "Alfaiataria",
+      "Linho",
+      "Viscolinho",
+      "Algodão",
+      "Crepe",
+      "Canelado",
+      "Tricot",
+      "Jeans",
+      "Poliamida",
+    ],
+  },
+  calcados: {
+    categories: [
+      "Sandálias",
+      "Rasteiras",
+      "Tênis",
+      "Botas",
+      "Scarpins",
+      "Sapatilhas",
+      "Mules & Tamancos",
+      "Chinelos & Slides",
+    ],
+    materials: [
+      "Couro",
+      "Couro Sintético",
+      "Camurça",
+      "Nobuck",
+      "Verniz",
+      "Napa",
+      "Têxtil / Malha",
+      "Borracha / EVA",
+    ],
+  },
+};
+
 export const NICHE_DEFAULT_CATEGORIES: Record<StoreNiche, readonly string[]> = {
-  acessorios: ["Anéis", "Colares", "Brincos", "Pulseiras", "Tornozeleiras", "Conjuntos"],
-  moda: [
-    "Vestidos",
-    "Conjuntos",
-    "Blusas & Croppeds",
-    "Calças",
-    "Shorts & Saias",
-    "Macaquinhos & Macacões",
-    "Tricot & Inverno",
-    "Moda Praia",
-  ],
+  acessorios: NICHE_CATALOG_DEFAULTS.acessorios.categories,
+  moda: NICHE_CATALOG_DEFAULTS.moda.categories,
+  calcados: NICHE_CATALOG_DEFAULTS.calcados.categories,
 };
 
 export const NICHE_DEFAULT_MATERIALS: Record<StoreNiche, readonly string[]> = {
-  acessorios: ["Prata 925", "Semijoia"],
-  moda: [
-    "Alfaiataria",
-    "Linho",
-    "Viscolinho",
-    "Algodão",
-    "Crepe",
-    "Canelado",
-    "Tricot",
-    "Jeans",
-    "Poliamida",
-  ],
+  acessorios: NICHE_CATALOG_DEFAULTS.acessorios.materials,
+  moda: NICHE_CATALOG_DEFAULTS.moda.materials,
+  calcados: NICHE_CATALOG_DEFAULTS.calcados.materials,
 };
 
 export function isFashionNiche(niche: StoreNiche = STORE_CONFIG.niche): boolean {
   return niche === "moda";
+}
+
+export function isFootwearNiche(niche: StoreNiche = STORE_CONFIG.niche): boolean {
+  return niche === "calcados";
+}
+
+export function supportsSizes(niche: StoreNiche = STORE_CONFIG.niche): boolean {
+  return niche === "moda" || niche === "calcados";
+}
+
+export function getQuickSizesForNiche(niche: StoreNiche = STORE_CONFIG.niche): readonly string[] {
+  return niche === "calcados" ? SHOE_SIZES : QUICK_SIZES;
+}
+
+export function getNicheDisplayName(niche: StoreNiche = STORE_CONFIG.niche): string {
+  if (niche === "moda") return "Moda Feminina";
+  if (niche === "calcados") return "Calçados";
+  return "Acessórios";
 }
 
 export function getMaterialLabel(niche: StoreNiche = STORE_CONFIG.niche): "Tecido" | "Material" {
@@ -157,8 +228,7 @@ export function hasActivePhysicalStore(config: StoreConfig = STORE_CONFIG): bool
 
 export function getPhysicalStoreMapsUrl(store: PhysicalStoreConfig): string {
   const query = store.mapsQuery.trim() || `${store.address}, ${store.cityState}`;
-  const params = new URLSearchParams({ api: "1", query });
-  return `https://www.google.com/maps/search/?${params.toString()}`;
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
 }
 
 export function getDefaultBannerAlt(storeName: string = STORE_CONFIG.name): string {
@@ -210,7 +280,8 @@ export function applyStoreTheme(
 export function toggleQuickSize(currentSizes: string[], size: string): string[] {
   const exists = currentSizes.includes(size);
   const next = exists ? currentSizes.filter((item) => item !== size) : [...currentSizes, size];
-  const orderIndex = new Map<string, number>(QUICK_SIZES.map((label, index) => [label, index]));
+  const canonical = [...QUICK_SIZES, ...SHOE_SIZES.filter((s) => !(QUICK_SIZES as readonly string[]).includes(s))];
+  const orderIndex = new Map<string, number>(canonical.map((label, index) => [label, index]));
   return [...next].sort((a, b) => {
     const idxA = orderIndex.get(a);
     const idxB = orderIndex.get(b);
