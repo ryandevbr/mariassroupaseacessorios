@@ -50,6 +50,7 @@ export interface StoreConfig {
  */
 export const STORE_CONFIG = {
   slug: import.meta.env.VITE_STORE_SLUG || "mariassroupaseacessorios",
+  siteUrl: "https://mariassroupaseacessorios.vercel.app",
   name: "Maria’s Moda Feminina",
   niche: "moda" as StoreNiche,
   enableAiDemoPricing: true,
