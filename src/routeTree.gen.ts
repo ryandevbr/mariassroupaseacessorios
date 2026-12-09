@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as PedidoRouteImport } from './routes/pedido'
 import { Route as ApiAnalyzeProductRouteImport } from './routes/api/analyze-product'
 
 const IndexRoute = IndexRouteImport.update({
@@ -29,6 +30,11 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PedidoRoute = PedidoRouteImport.update({
+  id: '/pedido',
+  path: '/pedido',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAnalyzeProductRoute = ApiAnalyzeProductRouteImport.update({
   id: '/api/analyze-product',
   path: '/api/analyze-product',
@@ -39,12 +45,14 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
   '/login': typeof LoginRoute
+  '/pedido': typeof PedidoRoute
   '/api/analyze-product': typeof ApiAnalyzeProductRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
   '/login': typeof LoginRoute
+  '/pedido': typeof PedidoRoute
   '/api/analyze-product': typeof ApiAnalyzeProductRoute
 }
 export interface FileRoutesById {
@@ -52,20 +60,23 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
   '/login': typeof LoginRoute
+  '/pedido': typeof PedidoRoute
   '/api/analyze-product': typeof ApiAnalyzeProductRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/admin' | '/login' | '/api/analyze-product'
+  fullPaths: '/' | '/admin' | '/login' | '/pedido' | '/api/analyze-product'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/admin' | '/login' | '/api/analyze-product'
-  id: '__root__' | '/' | '/admin' | '/login' | '/api/analyze-product'
+  to: '/' | '/admin' | '/login' | '/pedido' | '/api/analyze-product'
+  id:
+    '__root__' | '/' | '/admin' | '/login' | '/pedido' | '/api/analyze-product'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AdminRoute: typeof AdminRoute
   LoginRoute: typeof LoginRoute
+  PedidoRoute: typeof PedidoRoute
   ApiAnalyzeProductRoute: typeof ApiAnalyzeProductRoute
 }
 
@@ -92,6 +103,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/pedido': {
+      id: '/pedido'
+      path: '/pedido'
+      fullPath: '/pedido'
+      preLoaderRoute: typeof PedidoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/analyze-product': {
       id: '/api/analyze-product'
       path: '/api/analyze-product'
@@ -106,6 +124,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdminRoute: AdminRoute,
   LoginRoute: LoginRoute,
+  PedidoRoute: PedidoRoute,
   ApiAnalyzeProductRoute: ApiAnalyzeProductRoute,
 }
 export const routeTree = rootRouteImport

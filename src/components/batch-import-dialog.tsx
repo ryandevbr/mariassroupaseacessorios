@@ -187,7 +187,7 @@ export function BatchImportDialog({
   const waitingRetryCount = items.filter((item) => item.status === "waiting_retry").length;
   const queuedCount = items.filter((item) => item.status === "queued").length;
   const processedCount = doneCount + failedCount;
-  const progressPercent = items.length > 0 ? Math.round((processedCount / items.length) * 100) : 0;
+  const progressPercent = items.length > 0 ? globalThis.Math.round((processedCount / items.length) * 100) : 0;
 
   const clearAllItems = () => {
     for (const item of itemsRef.current) {

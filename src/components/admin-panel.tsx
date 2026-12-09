@@ -29,7 +29,9 @@ import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { BatchImportDialog } from "@/components/batch-import-dialog";
 import { BulkPromoPanel } from "@/components/admin/BulkPromoPanel";
+import { CatalogPdfModal } from "@/components/admin/CatalogPdfModal";
 import { StoryCardModal } from "@/components/admin/StoryCardModal";
+import { isProductSoldOut, toggleProductSoldOut } from "@/utils/productStatus";
 import { normalizeImageFile } from "@/lib/normalize-image";
 import { useStore } from "@/services/storeService";
 import {
@@ -68,6 +70,7 @@ import {
   priceOf,
   type AdminProfile,
   type Product,
+  type ProductListingType,
   type Coupon,
   type Banner,
   type StoreAnnouncement,
@@ -100,6 +103,7 @@ export function AdminPanel() {
     deleteBanner,
     saveAnnouncement,
     savePromotion,
+    saveRentalSetting,
     saveCoupon,
     deleteCoupon,
     saveProfile,
@@ -130,7 +134,9 @@ export function AdminPanel() {
   } | null>(null);
   const [profile, setProfile] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
+  const [catalogPdfOpen, setCatalogPdfOpen] = useState(false);
   const [storyProduct, setStoryProduct] = useState<Product | null>(null);
+  const [togglingSoldOutId, setTogglingSoldOutId] = useState<string | null>(null);
   const [sizeInfo, setSizeInfo] = useState("");
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -241,11 +247,24 @@ export function AdminPanel() {
 
   const handleSaveProduct = async () => {
     if (!edit) return;
-    if (!edit.name.trim() || edit.price <= 0) {
-      toast.error("Informe o nome e um preço válido.");
+    const listingType: ProductListingType = edit.listing_type ?? "sale";
+    if (!edit.name.trim()) {
+      toast.error("Informe o nome do produto.");
       return;
     }
-    if (edit.is_on_sale && (edit.sale_price <= 0 || edit.sale_price >= edit.price)) {
+    if (listingType !== "rental" && edit.price <= 0) {
+      toast.error("Informe um preço de venda válido.");
+      return;
+    }
+    if (listingType !== "sale" && (!edit.rental_price || edit.rental_price <= 0)) {
+      toast.error("Informe um valor de aluguel válido.");
+      return;
+    }
+    if (listingType !== "sale" && !String(edit.rental_period ?? "").trim()) {
+      toast.error("Informe o período/unidade do aluguel (ex.: Por evento, Diária).");
+      return;
+    }
+    if (listingType !== "rental" && edit.is_on_sale && (edit.sale_price <= 0 || edit.sale_price >= edit.price)) {
       toast.error("O preço promocional deve ser menor que o original.");
       return;
     }
@@ -254,12 +273,33 @@ export function AdminPanel() {
     try {
       const productToSave: Product = {
         ...edit,
+        listing_type: listingType,
+        price: listingType === "rental" ? Math.max(0, Number(edit.price || 0)) : Number(edit.price),
+        is_on_sale: listingType === "rental" ? false : edit.is_on_sale,
+        rental_price: listingType !== "sale" ? Number(edit.rental_price) : null,
+        rental_period: listingType !== "sale" ? String(edit.rental_period ?? "").trim() : null,
         sizes: showSizes ? edit.sizes : [],
       };
       await saveProduct(productToSave);
+      let rentalSettingError: unknown;
+      if (listingType !== "sale" && !data.enable_rental) {
+        try {
+          await saveRentalSetting(true);
+        } catch (err) {
+          rentalSettingError = err;
+        }
+      }
       cleanupPendingUploads(productToSave.image_url);
       setEdit(null);
-      toast.success("Produto salvo!");
+      if (rentalSettingError) {
+        const detail =
+          rentalSettingError instanceof Error
+            ? ` ${rentalSettingError.message}`
+            : "";
+        toast.error(`Produto salvo, mas não foi possível habilitar os aluguéis.${detail}`);
+      } else {
+        toast.success("Produto salvo!");
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Erro ao salvar produto.");
     } finally {
@@ -272,6 +312,24 @@ export function AdminPanel() {
       await toggleProductField(p, key);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Erro ao atualizar produto.");
+    }
+  };
+
+  const handleToggleSoldOut = async (p: Product) => {
+    if (togglingSoldOutId) return;
+    setTogglingSoldOutId(p.id);
+    try {
+      const { nextSoldOut } = await toggleProductSoldOut(p);
+      await refresh();
+      toast.success(
+        nextSoldOut
+          ? `"${p.name}" marcado como esgotado.`
+          : `"${p.name}" reposto em estoque!`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Erro ao alternar status de esgotado.");
+    } finally {
+      setTogglingSoldOutId(null);
     }
   };
 
@@ -438,13 +496,13 @@ export function AdminPanel() {
         const sizeLabel =
           result.original >= 1024 * 1024
             ? `${(result.original / (1024 * 1024)).toFixed(1).replace(".", ",")} MB`
-            : `${Math.round(result.original / 1024)} KB`;
+            : `${(result.original / 1024).toFixed(0)} KB`;
         pendingUploadsRef.current.push(result.url);
         setSizeInfo(sizeLabel);
         setBanner((prev) => (prev ? { ...prev, image_url: result.url } : prev));
       } else {
         setSizeInfo(
-          `${Math.round(result.original / 1024)} KB → ${Math.round(result.compressed / 1024)} KB`,
+          `${(result.original / 1024).toFixed(0)} KB → ${(result.compressed / 1024).toFixed(0)} KB`,
         );
       }
       if (kind === "product") {
@@ -564,6 +622,9 @@ export function AdminPanel() {
       sale_price: 0,
       is_on_sale: false,
       sale_label: "",
+      listing_type: "sale",
+      rental_price: null,
+      rental_period: "Por evento",
       image_url: "",
       description: "",
       active: true,
@@ -690,8 +751,8 @@ export function AdminPanel() {
             {error}
           </p>
         )}
-        <div className="flex gap-3 border-b mt-8 mb-8">
-          {["Produtos", "Banners", "Cupons"].map((t) => (
+        <div className="flex gap-3 border-b mt-8 mb-8 overflow-x-auto">
+          {["Produtos", "Banners", "Cupons", "Configurações"].map((t) => (
             <Button
               key={t}
               variant="ghost"
@@ -739,7 +800,16 @@ export function AdminPanel() {
                   onChange={(e) => setQuery(e.target.value)}
                 />
               </div>
-              <div className="flex gap-2 shrink-0">
+              <div className="flex flex-wrap gap-2 shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-12 flex-1 sm:flex-initial gap-1.5"
+                  disabled={data.products.length === 0}
+                  onClick={() => setCatalogPdfOpen(true)}
+                >
+                  <span>📄 Gerar Catálogo PDF</span>
+                </Button>
                 <Button
                   type="button"
                   variant="secondary"
@@ -835,6 +905,7 @@ export function AdminPanel() {
             <div className={`mt-6 ${selectedProductIds.length > 0 ? "pb-28" : ""}`}>
               {list.map((p) => {
                 const isSelected = selectedIdSet.has(p.id);
+                const soldOut = isProductSoldOut(p);
                 return (
                   <div
                     className={`admin-table rounded-lg px-3 transition-colors ${
@@ -848,8 +919,15 @@ export function AdminPanel() {
                       <img
                         src={p.image_url}
                         alt={p.name}
-                        className="w-full aspect-square object-cover rounded"
+                        className={`w-full aspect-square object-cover rounded ${
+                          soldOut ? "opacity-75 grayscale-25" : ""
+                        }`}
                       />
+                      {soldOut && (
+                        <span className="absolute bottom-1 left-1 right-1 text-center rounded bg-foreground/90 text-background px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider">
+                          ESGOTADO
+                        </span>
+                      )}
                       <label
                         onClick={(e) => e.stopPropagation()}
                         title={`Selecionar ${p.name}`}
@@ -867,7 +945,19 @@ export function AdminPanel() {
                       </label>
                     </div>
                     <div>
-                      <p className="text-sm font-medium">{p.name}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-medium">{p.name}</p>
+                        {p.listing_type === "rental" && (
+                          <span className="inline-flex items-center rounded-full bg-amber-500/15 border border-amber-500/35 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                            Aluguel
+                          </span>
+                        )}
+                        {p.listing_type === "both" && (
+                          <span className="inline-flex items-center rounded-full bg-primary/10 border border-primary/30 px-2 py-0.5 text-[10px] font-semibold text-primary">
+                            Venda/Aluguel
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[11px] text-muted-foreground mt-1">
                         {p.sku ? `${p.sku} · ` : ""}
                         {p.category} · {p.material}
@@ -888,17 +978,41 @@ export function AdminPanel() {
                       </div>
                     </div>
                     <div className="text-xs">
-                      {p.is_on_sale && (
-                        <del className="text-muted-foreground block">{money(p.price)}</del>
+                      {p.listing_type !== "rental" && (
+                        <>
+                          {p.is_on_sale && (
+                            <del className="text-muted-foreground block">{money(p.price)}</del>
+                          )}
+                          <strong>{money(priceOf(p))}</strong>
+                          {p.is_on_sale && (
+                            <p className="text-primary text-[10px] mt-1">
+                              {((1 - p.sale_price / p.price) * 100).toFixed(0)}% OFF
+                            </p>
+                          )}
+                        </>
                       )}
-                      <strong>{money(priceOf(p))}</strong>
-                      {p.is_on_sale && (
-                        <p className="text-primary text-[10px] mt-1">
-                          {Math.round((1 - p.sale_price / p.price) * 100)}% OFF
-                        </p>
-                      )}
+                      {(p.listing_type === "rental" || p.listing_type === "both") &&
+                        p.rental_price != null &&
+                        p.rental_price > 0 && (
+                          <p className="text-[11px] text-muted-foreground mt-1">
+                            Aluguel: <strong className="text-foreground">{money(p.rental_price)}</strong>
+                            {p.rental_period ? ` / ${p.rental_period}` : ""}
+                          </p>
+                        )}
                     </div>
                     <div className="flex gap-2 flex-wrap items-center">
+                      <Button
+                        type="button"
+                        variant={soldOut ? "default" : "outline"}
+                        size="sm"
+                        title={soldOut ? "Repor produto em estoque" : "Marcar produto como esgotado"}
+                        aria-label={soldOut ? `Repor ${p.name}` : `Marcar ${p.name} como esgotado`}
+                        disabled={togglingSoldOutId === p.id || isBulkProcessing}
+                        className="h-9 px-2.5 text-xs font-medium"
+                        onClick={() => void handleToggleSoldOut(p)}
+                      >
+                        {soldOut ? "✅ Repor" : "🚫 Esgotado"}
+                      </Button>
                       <Button
                         type="button"
                         variant="secondary"
@@ -1368,6 +1482,48 @@ export function AdminPanel() {
             ))}
           </>
         )}
+        {tab === "Configurações" && (
+          <div className="max-w-2xl space-y-6">
+            <div>
+              <h2 className="text-3xl">Configurações da Loja</h2>
+              <p className="text-xs text-muted-foreground mt-1">
+                Controle recursos opcionais exibidos na vitrine pública.
+              </p>
+            </div>
+            <div className="rounded-xl border bg-muted/35 p-5 space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-medium text-foreground">
+                    Habilitar opção de Aluguel no site
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Ativa o filtro rápido &quot;Para Alugar&quot; na vitrine e destaca a modalidade de locação para peças configuradas como Aluguel ou Venda e Aluguel.
+                  </p>
+                </div>
+                <Switch
+                  checked={Boolean(data.enable_rental)}
+                  aria-label="Habilitar opção de Aluguel no site"
+                  onCheckedChange={async (checked) => {
+                    try {
+                      await saveRentalSetting(checked);
+                      toast.success(
+                        checked
+                          ? "Opção de aluguel habilitada no site!"
+                          : "Opção de aluguel desativada.",
+                      );
+                    } catch (err) {
+                      toast.error(
+                        err instanceof Error
+                          ? err.message
+                          : "Erro ao salvar configuração de aluguel.",
+                      );
+                    }
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
       </div>
       <Dialog
         open={!!edit}
@@ -1805,6 +1961,77 @@ export function AdminPanel() {
                 </Button>
               </div>
               <label>
+                Modalidade do Produto
+                <select
+                  value={edit.listing_type ?? "sale"}
+                  onChange={(e) => {
+                    const nextType = e.target.value as ProductListingType;
+                    setEdit({
+                      ...edit,
+                      listing_type: nextType,
+                      rental_period:
+                        nextType !== "sale" && !String(edit.rental_period ?? "").trim()
+                          ? "Por evento"
+                          : (edit.rental_period ?? null),
+                    });
+                  }}
+                >
+                  <option value="sale">Somente Venda</option>
+                  <option value="rental">Somente Aluguel</option>
+                  <option value="both">Venda e Aluguel</option>
+                </select>
+              </label>
+              {(edit.listing_type === "rental" || edit.listing_type === "both") && (
+                <div className="rounded-lg border bg-muted/35 p-3.5 grid gap-3">
+                  <div className="field-grid">
+                    <label>
+                      Valor do Aluguel (R$)
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={edit.rental_price ?? ""}
+                        onChange={(e) =>
+                          setEdit({
+                            ...edit,
+                            rental_price: e.target.value ? Number(e.target.value) : null,
+                          })
+                        }
+                      />
+                    </label>
+                    <label>
+                      Período / Unidade
+                      <input
+                        value={edit.rental_period ?? ""}
+                        placeholder="Ex: Por evento"
+                        onChange={(e) =>
+                          setEdit({ ...edit, rental_period: e.target.value })
+                        }
+                      />
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-muted-foreground mr-1">Sugestões:</span>
+                    {["Por evento", "Diária", "Fim de semana", "3 dias"].map((suggestion) => (
+                      <button
+                        key={suggestion}
+                        type="button"
+                        onClick={() => setEdit({ ...edit, rental_period: suggestion })}
+                        className={`rounded-full border px-2.5 py-1 text-[11px] transition-colors cursor-pointer ${
+                          (edit.rental_period ?? "") === suggestion
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border bg-background text-foreground hover:border-primary/60"
+                        }`}
+                      >
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {(edit.listing_type ?? "sale") !== "rental" && (
+                <>
+              <label>
                 Preço original (R$)
                 <input
                   type="number"
@@ -1842,32 +2069,36 @@ export function AdminPanel() {
                         min="0"
                         max="99"
                         value={
-                          edit.price ? Math.round((1 - edit.sale_price / edit.price) * 100) : 0
+                          edit.price ? ((1 - edit.sale_price / edit.price) * 100).toFixed(0) : 0
                         }
                         onChange={(e) =>
                           setEdit({
                             ...edit,
                             sale_price:
-                              Math.round(edit.price * (1 - Number(e.target.value) / 100) * 100) /
-                              100,
+                              Number(
+                                (edit.price * (1 - Number(e.target.value) / 100)).toFixed(2),
+                              ),
                           })
                         }
+                     
+                      />
+                    </label>
+                    <label>
+                      Etiqueta da promoção
+                      <input
+                        value={edit.sale_label}
+                        onChange={(e) => setEdit({ ...edit, sale_label: e.target.value })}
                       />
                     </label>
                   </div>
-                  <label>
-                    Etiqueta da promoção
-                    <input
-                      value={edit.sale_label}
-                      onChange={(e) => setEdit({ ...edit, sale_label: e.target.value })}
-                    />
-                  </label>
                   <p className="text-primary font-semibold">
                     {money(edit.sale_price)}{" "}
                     <del className="text-muted-foreground font-normal text-xs">
                       {money(edit.price)}
                     </del>
                   </p>
+                </>
+              )}
                 </>
               )}
               <Button
@@ -1937,7 +2168,7 @@ export function AdminPanel() {
                   onChange={(e) => setCoupon({ ...coupon, expires_at: e.target.value })}
                 />
               </label>
-              <label className="flex gap-2 items-center">
+              <label className="flex gap-2 items-center mt-3">
                 <input
                   type="checkbox"
                   checked={coupon.active}
@@ -2479,6 +2710,17 @@ export function AdminPanel() {
         }
         logoUrl="/logo.png"
         onClose={() => setStoryProduct(null)}
+      />
+      <CatalogPdfModal
+        open={catalogPdfOpen}
+        products={data.products}
+        categories={filterCategories}
+        storeName={STORE_CONFIG.name}
+        storeUrl={
+          typeof window !== "undefined" ? window.location.host : `${STORE_CONFIG.slug}.vercel.app`
+        }
+        logoUrl="/logo.png"
+        onClose={() => setCatalogPdfOpen(false)}
       />
     </main>
   );

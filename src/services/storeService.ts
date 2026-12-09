@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ACTIVE_STORE_SLUG, getDefaultBannerAlt } from "@/config/store.config";
+import { ACTIVE_STORE_SLUG, STORE_CONFIG, getDefaultBannerAlt } from "@/config/store.config";
 import {
   defaultPromotion,
   emptyStoreData,
@@ -55,10 +55,11 @@ interface StoreSettingsRow {
   promo_highlight?: string | null;
   promo_cta_label?: string | null;
   promo_cta_type?: string | null;
+  enable_rental?: boolean | null;
 }
 
 const STORE_SETTINGS_COLUMNS =
-  "id, store_slug, announcement_active, announcement_text, announcement_link, promo_active, promo_badge, promo_title, promo_description, promo_highlight, promo_cta_label, promo_cta_type";
+  "id, store_slug, announcement_active, announcement_text, announcement_link, promo_active, promo_badge, promo_title, promo_description, promo_highlight, promo_cta_label, promo_cta_type, enable_rental";
 
 function mapPromotionRow(row: StoreSettingsRow | null): StorePromotion {
   if (!row) return { ...defaultPromotion };
@@ -235,7 +236,14 @@ export async function fetchStoreData(scope: StoreScope = "public"): Promise<Stor
 
   let productRows = (productsRes.data ?? []) as ProductRow[];
   if (productsRes.error) {
-    if (productsRes.error.code === "42703" || productsRes.error.message.includes("sizes")) {
+    const errMsg = productsRes.error.message || "";
+    if (
+      productsRes.error.code === "42703" ||
+      productsRes.error.code === "PGRST204" ||
+      errMsg.includes("sizes") ||
+      errMsg.includes("listing_type") ||
+      errMsg.includes("rental_")
+    ) {
       let fallbackProductsQuery = supabase
         .from("products")
         .select(PRODUCT_SELECT_COLUMNS_LEGACY)
@@ -283,7 +291,13 @@ export async function fetchStoreData(scope: StoreScope = "public"): Promise<Stor
   }
   let settingsRow = settingsRes.data as StoreSettingsRow | null;
   if (settingsRes.error) {
-    if (settingsRes.error.code === "42703" || settingsRes.error.message.includes("promo_")) {
+    const sErrMsg = settingsRes.error.message || "";
+    if (
+      settingsRes.error.code === "42703" ||
+      settingsRes.error.code === "PGRST204" ||
+      sErrMsg.includes("promo_") ||
+      sErrMsg.includes("enable_rental")
+    ) {
       const fallbackSettingsRes = await supabase
         .from("store_settings")
         .select("id, store_slug, announcement_active, announcement_text, announcement_link")
@@ -306,6 +320,7 @@ export async function fetchStoreData(scope: StoreScope = "public"): Promise<Stor
       }
     : { ...emptyStoreData.announcement };
   const promotion: StorePromotion = mapPromotionRow(settingsRow);
+  const enable_rental = Boolean(settingsRow?.enable_rental ?? STORE_CONFIG.enable_rental ?? false);
 
   let profile: AdminProfile = { ...emptyStoreData.profile };
   if (scope === "admin") {
@@ -338,6 +353,7 @@ export async function fetchStoreData(scope: StoreScope = "public"): Promise<Stor
     coupons: ((couponsRes.data ?? []) as CouponRow[]).map(mapCouponRow),
     announcement,
     promotion,
+    enable_rental,
     profile,
   };
 }
@@ -365,15 +381,45 @@ function isImageStillReferenced(
 
 export async function upsertProduct(product: Product, previousImageUrl?: string): Promise<Product> {
   const client = requireSupabase();
-  const payload = toProductPayload(product);
+  const payload = toProductPayload(product, true);
   const { data, error } = await client
     .from("products")
     .upsert(payload, { onConflict: "id" })
     .select(PRODUCT_SELECT_COLUMNS)
     .single();
 
-  if (error || !data) {
-    throw new Error(`Erro ao salvar produto: ${error?.message ?? "resposta vazia"}`);
+  if (error) {
+    const msg = error.message || "";
+    const missingRentalCol =
+      error.code === "42703" ||
+      error.code === "PGRST204" ||
+      msg.includes("listing_type") ||
+      msg.includes("rental_");
+    if (missingRentalCol) {
+      if ((product.listing_type ?? "sale") !== "sale") {
+        throw new Error(
+          "As colunas de aluguel ainda não existem no Supabase. Execute o arquivo supabase_rental_migration.sql no SQL Editor do Supabase.",
+        );
+      }
+      const legacyPayload = toProductPayload(product, false);
+      const retry = await client
+        .from("products")
+        .upsert(legacyPayload, { onConflict: "id" })
+        .select(PRODUCT_SELECT_COLUMNS_LEGACY)
+        .single();
+      if (retry.error || !retry.data) {
+        throw new Error(`Erro ao salvar produto: ${retry.error?.message ?? "resposta vazia"}`);
+      }
+      if (previousImageUrl && previousImageUrl !== legacyPayload.image_url) {
+        await deleteStoreImage(previousImageUrl);
+      }
+      return mapProductRow(retry.data as ProductRow);
+    }
+    throw new Error(`Erro ao salvar produto: ${error.message}`);
+  }
+
+  if (!data) {
+    throw new Error("Erro ao salvar produto: resposta vazia");
   }
 
   if (previousImageUrl && previousImageUrl !== payload.image_url) {
@@ -548,6 +594,33 @@ export async function saveStorePromotion(promotion: StorePromotion): Promise<Sto
   }
 
   return mapPromotionRow(data as StoreSettingsRow);
+}
+
+export async function saveStoreRentalSetting(enableRental: boolean): Promise<boolean> {
+  const client = requireSupabase();
+  const { data, error } = await client
+    .from("store_settings")
+    .upsert(
+      {
+        store_slug: ACTIVE_STORE_SLUG,
+        enable_rental: Boolean(enableRental),
+      },
+      { onConflict: "store_slug" },
+    )
+    .select("id, store_slug, enable_rental")
+    .single();
+
+  if (error || !data) {
+    const msg = error?.message || "";
+    if (error?.code === "42703" || error?.code === "PGRST204" || msg.includes("enable_rental")) {
+      throw new Error(
+        "A coluna enable_rental ainda não existe no Supabase. Execute supabase_rental_migration.sql no SQL Editor.",
+      );
+    }
+    throw new Error(`Erro ao salvar configuração de aluguel: ${error?.message ?? "resposta vazia"}`);
+  }
+
+  return Boolean((data as StoreSettingsRow).enable_rental);
 }
 
 export async function upsertCoupon(coupon: Coupon): Promise<Coupon> {
@@ -974,6 +1047,22 @@ export function useStore(options?: { scope?: StoreScope; enabled?: boolean }) {
     [data],
   );
 
+  const saveRentalSetting = useCallback(
+    async (enableRental: boolean) => {
+      if (!isSupabaseConfigured) {
+        const next: StoreData = { ...data, enable_rental: Boolean(enableRental) };
+        saveStore(next);
+        setData(next);
+        return;
+      }
+
+      const saved = await saveStoreRentalSetting(enableRental);
+      setData((prev) => ({ ...prev, enable_rental: saved }));
+      notifyStoreChanged();
+    },
+    [data],
+  );
+
   const saveCoupon = useCallback(
     async (coupon: Coupon) => {
       const normalized = { ...coupon, code: normalizeCode(coupon.code) };
@@ -1063,6 +1152,7 @@ export function useStore(options?: { scope?: StoreScope; enabled?: boolean }) {
     deleteBanner,
     saveAnnouncement,
     savePromotion,
+    saveRentalSetting,
     saveCoupon,
     deleteCoupon,
     saveProfile,

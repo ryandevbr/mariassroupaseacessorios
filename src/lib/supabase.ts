@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { ACTIVE_STORE_SLUG } from "@/config/store.config";
-import type { Product, ProductCharacteristic } from "@/types";
+import type { Product, ProductCharacteristic, ProductListingType } from "@/types";
 
 const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL ?? "").trim();
 const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? "").trim();
@@ -29,7 +29,7 @@ export function requireSupabase(): SupabaseClient {
 }
 
 export const PRODUCT_SELECT_COLUMNS =
-  "id, name, sku, category, material, price, sale_price, is_on_sale, sale_label, image_url, description, active, featured, in_stock, characteristics, sizes";
+  "id, name, sku, category, material, price, sale_price, is_on_sale, sale_label, listing_type, rental_price, rental_period, image_url, description, active, featured, in_stock, characteristics, sizes";
 
 export const PRODUCT_SELECT_COLUMNS_LEGACY =
   "id, name, sku, category, material, price, sale_price, is_on_sale, sale_label, image_url, description, active, featured, in_stock, characteristics";
@@ -44,13 +44,22 @@ export interface ProductRow {
   sale_price: number | string | null;
   is_on_sale: boolean;
   sale_label: string | null;
+  listing_type?: string | null;
+  rental_price?: number | string | null;
+  rental_period?: string | null;
   image_url: string | null;
   description: string | null;
   active: boolean;
   featured: boolean;
   in_stock: boolean;
+  sold_out?: boolean | null;
   characteristics: unknown;
   sizes?: unknown;
+}
+
+export function normalizeListingType(raw: unknown): ProductListingType {
+  if (raw === "rental" || raw === "both") return raw;
+  return "sale";
 }
 
 export function parseProductCharacteristics(raw: unknown): ProductCharacteristic[] {
@@ -81,7 +90,12 @@ export function parseProductSizes(raw: unknown): string[] {
 }
 
 export function mapProductRow(row: ProductRow): Product {
-  return {
+  const listingType = normalizeListingType(row.listing_type);
+  const parsedRentalPrice =
+    row.rental_price != null && Number.isFinite(Number(row.rental_price)) && Number(row.rental_price) > 0
+      ? Number(row.rental_price)
+      : null;
+  const mapped: Product = {
     id: row.id,
     name: row.name,
     sku: row.sku ?? "",
@@ -91,6 +105,9 @@ export function mapProductRow(row: ProductRow): Product {
     sale_price: Number(row.sale_price ?? 0),
     is_on_sale: Boolean(row.is_on_sale),
     sale_label: row.sale_label ?? "",
+    listing_type: listingType,
+    rental_price: parsedRentalPrice,
+    rental_period: row.rental_period?.trim() || null,
     image_url: row.image_url ?? "",
     description: row.description ?? "",
     active: Boolean(row.active),
@@ -99,10 +116,24 @@ export function mapProductRow(row: ProductRow): Product {
     characteristics: parseProductCharacteristics(row.characteristics),
     sizes: parseProductSizes(row.sizes),
   };
+  if (typeof row.sold_out === "boolean") {
+    mapped.sold_out = row.sold_out;
+  }
+  return mapped;
 }
 
-export function toProductPayload(product: Product) {
-  return {
+export function toProductPayload(product: Product, includeRental = true) {
+  const listingType = normalizeListingType(product.listing_type);
+  const rentalPrice =
+    listingType !== "sale" && product.rental_price != null && Number(product.rental_price) > 0
+      ? Number(product.rental_price)
+      : null;
+  const rentalPeriod =
+    listingType !== "sale" && product.rental_period?.trim()
+      ? product.rental_period.trim()
+      : null;
+
+  const base = {
     id: product.id || crypto.randomUUID(),
     store_slug: ACTIVE_STORE_SLUG,
     name: product.name.trim(),
@@ -124,5 +155,13 @@ export function toProductPayload(product: Product) {
       .map((item) => ({ attribute: item.attribute.trim(), value: item.value.trim() }))
       .filter((item) => item.attribute !== "" || item.value !== ""),
     sizes: parseProductSizes(product.sizes),
+  };
+
+  if (!includeRental) return base;
+  return {
+    ...base,
+    listing_type: listingType,
+    rental_price: rentalPrice,
+    rental_period: rentalPeriod,
   };
 }

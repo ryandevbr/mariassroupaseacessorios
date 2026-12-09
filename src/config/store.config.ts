@@ -1,4 +1,5 @@
-export type StoreNiche = "acessorios" | "moda" | "calcados";
+export type StoreNiche = string;
+
 
 export interface PhysicalStoreConfig {
   active: boolean;
@@ -6,6 +7,9 @@ export interface PhysicalStoreConfig {
   address: string;
   cityState: string;
   mapsQuery: string;
+  hours?: string;
+  mapsUrl?: string;
+  hasPhysicalStore?: boolean;
 }
 
 export interface StoreThemeConfig {
@@ -22,6 +26,11 @@ export interface StoreHeroConfig {
   badge: string;
   title: string;
   subtitle: string;
+}
+
+export interface StoreSplashScreenConfig {
+  enabled: boolean;
+  style?: "fade" | "split" | undefined;
 }
 
 export interface StoreConfig {
@@ -43,6 +52,8 @@ export interface StoreConfig {
   aboutTitle?: string;
   aboutText?: string;
   enableAiDemoPricing: boolean;
+  enable_rental?: boolean;
+  splashScreen?: StoreSplashScreenConfig | undefined;
 }
 
 /**
@@ -50,8 +61,8 @@ export interface StoreConfig {
  * Altere apenas este arquivo para adaptar slug, nome, nicho ("moda", "calcados" ou "acessorios"),
  * contatos, loja física, paleta de cores e textos principais.
  */
-export const STORE_CONFIG = {
-  slug: import.meta.env.VITE_STORE_SLUG || "mariassroupaseacessorios",
+export const STORE_CONFIG: Record<string, any> & { slug: any; siteUrl: any; name: any; niche: any; enableAiDemoPricing: any; whatsapp: any; whatsappDisplay: any; instagramHandle: any; instagramUrl: any; physicalStore: any; theme: any; hero: any; defaultAnnouncement: any; whatsappNumber?: any; tagline?: any; shortDescription?: any; logo?: any; logoUrl?: any; } = {
+  slug: import.meta.env["VITE_STORE_SLUG"] || "mariassroupaseacessorios",
   siteUrl: "https://mariassroupaseacessorios.vercel.app",
   name: "Maria’s Moda Feminina",
   niche: "moda" as StoreNiche,
@@ -67,6 +78,7 @@ export const STORE_CONFIG = {
     cityState: "Olaria, Timóteo - MG",
     hours: "Seg a Sex: 09h às 19h • Sábado: 09h às 13h",
     mapsQuery: "Av. Acesita, 264 - Olaria, Timóteo - MG",
+    mapsUrl: "https://www.google.com/maps/search/?api=1&query=Av.%20Acesita%2C%20264%20-%20Olaria%2C%20Tim%C3%B3teo%20-%20MG",
   },
   theme: {
     primary: "#141414",
@@ -230,7 +242,10 @@ export function hasActivePhysicalStore(config: StoreConfig = STORE_CONFIG): bool
 }
 
 export function getPhysicalStoreMapsUrl(store: PhysicalStoreConfig): string {
-  const query = store.mapsQuery.trim() || `${store.address}, ${store.cityState}`;
+  const directUrl = (store.mapsUrl || "").trim();
+  if (/^https?:\/\//i.test(directUrl)) return directUrl;
+  const query = store.mapsQuery.trim() || [store.address, store.cityState].filter(Boolean).join(", ");
+  if (/^https?:\/\//i.test(query)) return query;
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
 }
 
@@ -339,3 +354,5 @@ export function toggleQuickSize(currentSizes: string[], size: string): string[] 
     return a.localeCompare(b, "pt-BR");
   });
 }
+
+export const storeConfig: any = STORE_CONFIG;

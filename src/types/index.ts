@@ -3,6 +3,8 @@ export interface ProductCharacteristic {
   value: string;
 }
 
+export type ProductListingType = "sale" | "rental" | "both";
+
 export interface Product {
   id: string;
   name: string;
@@ -13,11 +15,16 @@ export interface Product {
   sale_price: number;
   is_on_sale: boolean;
   sale_label: string;
+  listing_type?: ProductListingType;
+  rental_price?: number | null;
+  rental_period?: string | null;
   image_url: string;
   description: string;
   active: boolean;
   featured: boolean;
   in_stock: boolean;
+  sold_out?: boolean;
+  soldOut?: boolean;
   characteristics: ProductCharacteristic[];
   sizes: string[];
 }
@@ -71,6 +78,7 @@ export interface StoreSettings extends StorePromotion {
   announcement_active: boolean;
   announcement_text: string;
   announcement_link: string;
+  enable_rental?: boolean;
 }
 
 export interface AdminProfile {
@@ -85,5 +93,6 @@ export interface StoreData {
   banners: Banner[];
   announcement: StoreAnnouncement;
   promotion: StorePromotion;
+  enable_rental?: boolean;
   profile: AdminProfile;
 }

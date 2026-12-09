@@ -129,7 +129,7 @@ export function BulkPromoPanel({
   const parsedDiscount = Number(discountInput.replace(",", "."));
   const isDiscountValid =
     Number.isFinite(parsedDiscount) && parsedDiscount >= 1 && parsedDiscount <= 90;
-  const effectiveDiscount = isDiscountValid ? Math.round(parsedDiscount) : 0;
+  const effectiveDiscount = isDiscountValid ? globalThis.Math.round(parsedDiscount) : 0;
 
   const trimmedMaxPrice = maxPriceInput.trim().replace(",", ".");
   const parsedMaxPrice = trimmedMaxPrice ? Number(trimmedMaxPrice) : null;

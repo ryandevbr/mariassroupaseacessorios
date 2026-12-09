@@ -75,4 +75,22 @@ describe("Open Graph and Twitter Card standardized meta tags", () => {
     // Ensure index.tsx does not emit duplicate OG/Twitter tags
     expect(IndexRoute.options.head).toBeUndefined();
   });
+
+  it("uses /logo.png as official favicon and apple-touch-icon without legacy icon references", () => {
+    const headFn = RootRoute.options.head as
+      | (() => { links?: Array<Record<string, string>> })
+      | undefined;
+    const links = headFn?.()?.links ?? [];
+
+    const iconLink = links.find((l) => l["rel"] === "icon");
+    const appleIconLink = links.find((l) => l["rel"] === "apple-touch-icon");
+
+    expect(iconLink).toEqual({ rel: "icon", type: "image/png", href: "/logo.png" });
+    expect(appleIconLink).toEqual({ rel: "apple-touch-icon", href: "/logo.png" });
+    expect(
+      links.some((l) =>
+        ["/vite.svg", "/favicon.ico", "/favicon.png"].includes(String(l["href"] ?? "")),
+      ),
+    ).toBe(false);
+  });
 });

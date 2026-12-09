@@ -37,6 +37,7 @@ import {
   isFootwearNiche,
 } from "@/config/store.config";
 import { useStore } from "@/services/storeService";
+import { cleanProductDescription, isProductSoldOut } from "@/utils/productStatus";
 import {
   mergeOptionValues,
   optionLookupKey,
@@ -48,7 +49,75 @@ import {
   normalizeCode,
   type CartItem,
 } from "@/services/couponService";
-import { money, priceOf, type Product } from "@/data/catalog";
+import { money, priceOf, type Product, type ProductListingType } from "@/data/catalog";
+import { contrastRatio, isLightColor, readableTextOn } from "@/lib/color-contrast";
+
+// Contraste do topo: barra da logo usa a cor principal; aviso usa o fundo neutro do tema.
+const HEADER_IS_LIGHT = isLightColor(STORE_CONFIG.theme.primary);
+const HEADER_TEXT_COLOR = readableTextOn(STORE_CONFIG.theme.primary);
+// Destaque do cupom na cor principal só quando ela for legível sobre o fundo do aviso.
+const COUPON_USES_PRIMARY = contrastRatio(STORE_CONFIG.theme.primary, STORE_CONFIG.theme.background) >= 3;
+const COUPON_CODE_PATTERN = /\b([A-Z0-9]{5,})\b/g;
+
+function renderAnnouncementText(text: string) {
+  const parts = text.split(COUPON_CODE_PATTERN);
+  return parts.map((part, i) =>
+    i % 2 === 1 && /[A-Z]/.test(part) ? (
+      <strong
+        key={`${part}-${i}`}
+        className={
+          COUPON_USES_PRIMARY
+            ? "font-semibold text-primary"
+            : "font-semibold text-foreground underline decoration-primary decoration-2 underline-offset-2"
+        }
+      >
+        {part}
+      </strong>
+    ) : (
+      part
+    ),
+  );
+}
+
+/** Detecta logo redonda (quadrada com cantos transparentes) para aplicar o acabamento em anel. */
+function useIsRoundLogo(src: string): boolean {
+  const [isRound, setIsRound] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth;
+        const h = img.naturalHeight;
+        if (!w || !h || Math.abs(w - h) > Math.max(2, w * 0.02)) return;
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0);
+        const corners: Array<[number, number]> = [
+          [1, 1],
+          [w - 2, 1],
+          [1, h - 2],
+          [w - 2, h - 2],
+        ];
+        const cornersTransparent = corners.every(
+          ([x, y]) => (ctx.getImageData(x, y, 1, 1).data[3] ?? 255) < 16,
+        );
+        if (!cancelled) setIsRound(cornersTransparent);
+      } catch {
+        // Falha de leitura do canvas: mantém a logo sem acabamento extra.
+      }
+    };
+    img.src = src;
+    return () => {
+      cancelled = true;
+    };
+  }, [src]);
+  return isRound;
+}
 
 function normalizeFilterValue(value: string | null | undefined): string {
   return String(value ?? "")
@@ -65,13 +134,56 @@ function isActiveSaleProduct(product: Product): boolean {
   return isActiveProduct(product) && product.is_on_sale === true && Number(product.sale_price) > 0;
 }
 
+function getListingType(product: Product): ProductListingType {
+  if (product.listing_type === "rental" || product.listing_type === "both") {
+    return product.listing_type;
+  }
+  return "sale";
+}
+
+function isRentalListing(product: Product): boolean {
+  return getListingType(product) !== "sale";
+}
+
+function getRentalPeriodLabel(product: Product): string {
+  return product.rental_period?.trim() || "Por evento";
+}
+
+function formatIsoDateToBr(isoDate: string): string {
+  const [year, month, day] = isoDate.split("-");
+  return `${day}/${month}/${year}`;
+}
+
+function buildRentalWhatsappUrl(
+  product: Product,
+  startDate: string,
+  endDate?: string,
+  size?: string,
+): string {
+  const rentalPriceText =
+    product.rental_price != null && product.rental_price > 0
+      ? money(product.rental_price)
+      : "a consultar";
+  const periodText = getRentalPeriodLabel(product);
+  const sizeText = size ? ` (Tam: ${size})` : "";
+  const dateText =
+    endDate && endDate !== startDate
+      ? `de *${formatIsoDateToBr(startDate)}* até *${formatIsoDateToBr(endDate)}*`
+      : `para a data *${formatIsoDateToBr(startDate)}*`;
+  return getWhatsappUrl(
+    `Olá! Vi a peça *${product.name}*${sizeText} na vitrine da *${STORE_CONFIG.name}* e gostaria de consultar a disponibilidade para ALUGUEL (${rentalPriceText} - ${periodText}) ${dateText}.`,
+  );
+}
+
 function buildStorefrontFilters(
   activeProducts: Product[],
   categoryNames: string[],
   materialNames: string[],
   nicheDefaults: { categories: readonly string[]; materials: readonly string[] },
+  enableRental = false,
 ): string[] {
   const hasPromotions = activeProducts.some(isActiveSaleProduct);
+  const hasRental = Boolean(enableRental) || activeProducts.some(isRentalListing);
 
   const activeOptionKeys = new Set<string>();
   for (const p of activeProducts) {
@@ -101,12 +213,18 @@ function buildStorefrontFilters(
     return false;
   });
 
-  return ["Todos", ...(hasPromotions ? ["Promoções"] : []), ...availableOptions];
+  return [
+    "Todos",
+    ...(hasPromotions ? ["Promoções"] : []),
+    ...(hasRental ? ["Para Alugar"] : []),
+    ...availableOptions,
+  ];
 }
 
 function matchesFilter(product: Product, selected: string): boolean {
   if (selected === "Todos") return true;
   if (selected === "Promoções") return isActiveSaleProduct(product);
+  if (selected === "Para Alugar") return isRentalListing(product);
   const target = normalizeFilterValue(selected);
   const productCategory = normalizeFilterValue(product.category);
   const productMaterial = normalizeFilterValue(product.material);
@@ -138,11 +256,16 @@ const PRODUCTS_PER_PAGE = 16;
 export function Storefront() {
   const { data, loading, error } = useStore({ scope: "public" });
   const { categoryNames, materialNames } = useCatalogOptions();
+  const isRoundLogo = useIsRoundLogo("/logo.png");
   const [filter, setFilter] = useState("Todos");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("featured");
   const [visibleCount, setVisibleCount] = useState(PRODUCTS_PER_PAGE);
   const [product, setProduct] = useState<Product | null>(null);
+  const [rentalProduct, setRentalProduct] = useState<Product | null>(null);
+  const [rentalStartDate, setRentalStartDate] = useState("");
+  const [rentalEndDate, setRentalEndDate] = useState("");
+  const [rentalSize, setRentalSize] = useState("");
   const [selectedSizes, setSelectedSizes] = useState<Record<string, string>>({});
   const [bag, setBag] = useState(false);
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -219,6 +342,16 @@ export function Storefront() {
     return getDefaultSelectedSize(p.sizes);
   };
 
+  const today = new Date();
+  const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+
+  function openRentalModal(p: Product) {
+    setRentalProduct(p);
+    setRentalStartDate("");
+    setRentalEndDate("");
+    setRentalSize(p.sizes.length === 1 ? (p.sizes[0] ?? "") : getActiveSize(p));
+  }
+
   function open(p: Product | null) {
     setProduct(p);
     const url = new URL(window.location.href);
@@ -228,7 +361,7 @@ export function Storefront() {
   }
 
   function add(p: Product, explicitSize?: string) {
-    if (!p.in_stock) return;
+    if (!p.in_stock || isProductSoldOut(p)) return;
     const chosenSize = (explicitSize ?? getActiveSize(p)).trim();
     if (p.sizes.length > 0 && !chosenSize) {
       toast.error("Selecione um tamanho antes de adicionar à sacola.");
@@ -257,9 +390,17 @@ export function Storefront() {
 
   const activeProducts = useMemo(() => data.products.filter(isActiveProduct), [data.products]);
   const nicheDefaults = NICHE_CATALOG_DEFAULTS[STORE_CONFIG.niche];
+  const enableRentalModule = Boolean(data.enable_rental || STORE_CONFIG.enable_rental);
   const filters = useMemo(
-    () => buildStorefrontFilters(activeProducts, categoryNames, materialNames, nicheDefaults),
-    [activeProducts, categoryNames, materialNames, nicheDefaults],
+    () =>
+      buildStorefrontFilters(
+        activeProducts,
+        categoryNames,
+        materialNames,
+        nicheDefaults,
+        enableRentalModule,
+      ),
+    [activeProducts, categoryNames, materialNames, nicheDefaults, enableRentalModule],
   );
 
   useEffect(() => {
@@ -320,6 +461,34 @@ export function Storefront() {
   }
 
   const checkout = () => {
+    const baseUrl =
+      typeof window !== "undefined" && window.location.origin
+        ? window.location.origin
+        : String(STORE_CONFIG.siteUrl ?? "").replace(/\/+$/, "");
+
+    const itemsParam = cart
+      .map((i) => {
+        const fullId = String(i.product.id || "").trim();
+        const shortId = fullId.length === 36 ? fullId.slice(0, 8) : fullId;
+        const rawSize = String(i.selectedSize || "U").trim();
+        const shortSize =
+          rawSize.toLowerCase() === "tamanho único" || rawSize.toLowerCase() === "único"
+            ? "U"
+            : rawSize.replace(/[~.]/g, "-");
+        return `${shortId}.${i.quantity}.${shortSize}`;
+      })
+      .filter((entry) => !entry.startsWith("."))
+      .join("~");
+
+    const orderParams = new URLSearchParams({
+      i: itemsParam,
+      t: total.toFixed(2),
+    });
+    if (name.trim()) orderParams.set("c", name.trim());
+    if (city.trim()) orderParams.set("loc", city.trim());
+
+    const visualOrderUrl = `${baseUrl}/pedido?${orderParams.toString()}`;
+
     const lines = [
       `Olá, ${STORE_CONFIG.name}! ✨`,
       "Gostaria de finalizar meu pedido feito pelo site:",
@@ -346,6 +515,9 @@ export function Storefront() {
       hasPhysicalStore
         ? "Aguardo para combinarmos o frete ou retirada presencial e a forma de pagamento!"
         : "Aguardo para combinarmos o frete e a forma de pagamento!",
+      "",
+      "📸 *Ver pedido com fotos para separar:*",
+      visualOrderUrl,
     ];
     window.open(getWhatsappUrl(lines.join("\n")), "_blank", "noopener,noreferrer");
   };
@@ -425,15 +597,20 @@ export function Storefront() {
   return (
     <>
       {data.announcement.active && data.announcement.text.trim() && (
-        <div className="bg-primary text-primary-foreground text-center px-4 py-2.5 text-[10px] sm:text-xs">
+        <div className="bg-background text-foreground border-b border-border text-center px-4 py-2.5 text-[10px] sm:text-xs">
           <a href={data.announcement.link || "#vitrine"} className="inline-flex gap-2 items-center">
-            <Sparkles size={12} />
-            {data.announcement.text}
-            <span className="hidden sm:inline"> · Enviamos para todo o Brasil</span>
+            <Sparkles size={12} className={COUPON_USES_PRIMARY ? "text-primary" : "text-foreground"} />
+            <span>{renderAnnouncementText(data.announcement.text)}</span>
+            <span className="hidden sm:inline text-muted-foreground"> · Enviamos para todo o Brasil</span>
           </a>
         </div>
       )}
-      <header className="sticky top-0 z-40 bg-background/95 backdrop-blur border-b border-border">
+      <header
+        className={`sticky top-0 z-40 bg-primary border-b ${
+          HEADER_IS_LIGHT ? "border-black/10" : "border-white/15"
+        }`}
+        style={{ color: HEADER_TEXT_COLOR }}
+      >
         <div className="shell flex items-center justify-between gap-3 md:grid md:grid-cols-[1fr_auto_1fr] h-17 sm:h-18.5 md:h-20">
           <a
             href="#inicio"
@@ -443,20 +620,23 @@ export function Storefront() {
             <img
               src="/logo.png"
               alt={STORE_CONFIG.name}
-              className="h-12 sm:h-14 md:h-16 w-auto max-w-none shrink-0 object-contain"
+              className={`h-12 sm:h-14 md:h-16 w-auto max-w-none shrink-0 object-contain ${
+                isRoundLogo ? `rounded-full ring-2 ${HEADER_IS_LIGHT ? "ring-black/10" : "ring-white/25"}` : ""
+              }`}
             />
           </a>
-          <nav className="hidden md:flex justify-center gap-8 text-xs text-muted-foreground">
-            <a href="#inicio">Início</a>
-            <a href="#vitrine">Vitrine</a>
-            <a href="#envios-entregas">Envios e entregas</a>
-            <a href="#sobre">Sobre</a>
+          <nav className="hidden md:flex justify-center gap-8 text-xs">
+            <a href="#inicio" className="transition-opacity hover:opacity-80">Início</a>
+            <a href="#vitrine" className="transition-opacity hover:opacity-80">Vitrine</a>
+            <a href="#envios-entregas" className="transition-opacity hover:opacity-80">Envios e entregas</a>
+            <a href="#sobre" className="transition-opacity hover:opacity-80">Sobre</a>
           </nav>
           <div className="flex gap-2 sm:gap-4 justify-end items-center shrink-0">
             <Button
               variant="ghost"
               size="icon"
               aria-label="Buscar peças"
+              className="text-inherit hover:bg-transparent hover:text-inherit hover:opacity-80"
               onClick={() => {
                 document.getElementById("vitrine")?.scrollIntoView();
                 document.getElementById("search")?.focus();
@@ -468,11 +648,14 @@ export function Storefront() {
               variant="ghost"
               onClick={() => setBag(true)}
               aria-label={`Sacola com ${count} itens`}
-              className="px-0 gap-2"
+              className="px-0 gap-2 text-inherit hover:bg-transparent hover:text-inherit hover:opacity-80"
             >
               <ShoppingBag />
               <span className="hidden sm:inline text-xs">Sacola</span>
-              <span className="rounded-full bg-secondary text-foreground text-[10px] h-5 w-5 grid place-items-center">
+              <span
+                className="rounded-full text-[10px] font-semibold h-5 w-5 grid place-items-center"
+                style={{ backgroundColor: HEADER_TEXT_COLOR, color: "var(--primary)" }}
+              >
                 {count}
               </span>
             </Button>
@@ -659,6 +842,11 @@ export function Storefront() {
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-5 gap-y-10">
             {visibleProducts.map((p) => {
               const activeSize = getActiveSize(p);
+              const soldOut = isProductSoldOut(p);
+              const unavailable = soldOut || !p.in_stock;
+              const listingType = getListingType(p);
+              const rentalPriceVal = Number(p.rental_price ?? 0);
+              const rentalPeriod = getRentalPeriodLabel(p);
               return (
                 <article key={p.id} className="flex flex-col">
                   <div className="product-image">
@@ -673,19 +861,34 @@ export function Storefront() {
                         alt={`${p.name} — ${p.material}`}
                         loading="lazy"
                         decoding="async"
+                        className={soldOut ? "opacity-75 grayscale-25" : undefined}
                       />
                     </Button>
                     <div className="absolute top-3 left-3 flex flex-col gap-2 pointer-events-none">
-                      {p.is_on_sale ? (
+                      {soldOut && (
+                        <span className="bg-foreground/90 text-background px-2.5 py-1 text-[9px] font-semibold uppercase tracking-wider rounded-xs shadow-xs">
+                          ESGOTADO
+                        </span>
+                      )}
+                      {!soldOut && listingType === "rental" ? (
+                        <span className="bg-primary text-primary-foreground px-2 py-1 text-[9px] uppercase tracking-wide">
+                          Disponível para Aluguel
+                        </span>
+                      ) : !soldOut && p.is_on_sale ? (
                         <span className="bg-primary text-primary-foreground px-2 py-1 text-[9px] uppercase tracking-wide">
                           {p.sale_label || `${((1 - p.sale_price / p.price) * 100).toFixed(0)}% OFF`}
                         </span>
-                      ) : p.featured ? (
+                      ) : !soldOut && p.featured ? (
                         <span className="bg-background/90 text-foreground px-2 py-1 text-[9px] uppercase tracking-wide">
                           Destaque
                         </span>
                       ) : null}
-                      {!p.in_stock && (
+                      {!soldOut && listingType === "both" && (
+                        <span className="bg-background/90 text-foreground px-2 py-1 text-[9px] uppercase tracking-wide">
+                          Venda ou Aluguel
+                        </span>
+                      )}
+                      {!soldOut && !p.in_stock && (
                         <span className="bg-foreground text-background px-2 py-1 text-[9px]">
                           Indisponível
                         </span>
@@ -705,12 +908,31 @@ export function Storefront() {
                   >
                     {p.name}
                   </Button>
-                  <div className="flex gap-2 items-center mt-2 flex-wrap">
-                    {p.is_on_sale && (
-                      <del className="text-muted-foreground text-[10px]">{money(p.price)}</del>
-                    )}
-                    <span className="font-semibold text-sm">{money(priceOf(p))}</span>
-                  </div>
+                  {listingType === "rental" ? (
+                    <div className="mt-2">
+                      <span className="font-semibold text-sm text-primary">
+                        Aluguel: {rentalPriceVal > 0 ? money(rentalPriceVal) : "Consultar"} / {rentalPeriod}
+                      </span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex gap-2 items-center mt-2 flex-wrap">
+                        {p.is_on_sale && (
+                          <del className="text-muted-foreground text-[10px]">{money(p.price)}</del>
+                        )}
+                        <span className="font-semibold text-sm">{money(priceOf(p))}</span>
+                      </div>
+                      {listingType === "both" && (
+                        <p className="text-[11px] text-muted-foreground mt-1">
+                          ou Aluguel:{" "}
+                          <strong className="text-foreground">
+                            {rentalPriceVal > 0 ? money(rentalPriceVal) : "Consultar"}
+                          </strong>{" "}
+                          / {rentalPeriod}
+                        </p>
+                      )}
+                    </>
+                  )}
                   {p.sizes.length > 0 && (
                     <div
                       className="mt-2.5 flex flex-wrap gap-1.5"
@@ -723,7 +945,7 @@ export function Storefront() {
                           <button
                             key={size}
                             type="button"
-                            disabled={!p.in_stock}
+                            disabled={unavailable}
                             aria-pressed={isSelected}
                             onClick={() =>
                               setSelectedSizes((prev) => ({
@@ -744,15 +966,58 @@ export function Storefront() {
                     </div>
                   )}
                   <div className="mt-auto pt-3">
-                    <Button
-                      variant="editorial"
-                      className="w-full text-[10px] h-9 gap-2 px-1"
-                      disabled={!p.in_stock}
-                      onClick={() => add(p, activeSize)}
-                    >
-                      <Plus size={13} />
-                      {p.in_stock ? "Adicionar à sacola" : "Indisponível"}
-                    </Button>
+                    {listingType === "rental" ? (
+                      <Button
+                        variant="editorial"
+                        className={`w-full text-[10px] h-9 gap-1.5 px-2 ${
+                          unavailable ? "opacity-60 cursor-not-allowed" : ""
+                        }`}
+                        disabled={unavailable}
+                        onClick={() => openRentalModal(p)}
+                      >
+                        {soldOut ? "Produto Esgotado" : "📅 Consultar / Alugar no WhatsApp"}
+                      </Button>
+                    ) : listingType === "both" ? (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <Button
+                          variant="editorial"
+                          className={`w-full text-[10px] h-9 gap-1 px-1 ${
+                            soldOut ? "opacity-60 cursor-not-allowed" : ""
+                          }`}
+                          disabled={unavailable}
+                          onClick={() => add(p, activeSize)}
+                        >
+                          {!soldOut && <Plus size={12} />}
+                          {soldOut ? "Esgotado" : "Comprar"}
+                        </Button>
+                        <Button
+                          variant="default"
+                          className={`w-full text-[10px] h-9 px-1 ${
+                            unavailable ? "opacity-60 cursor-not-allowed" : ""
+                          }`}
+                          disabled={unavailable}
+                          onClick={() => openRentalModal(p)}
+                        >
+                          Alugar
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        variant="editorial"
+                        className={`w-full text-[10px] h-9 gap-2 px-1 ${
+                          soldOut ? "opacity-60 cursor-not-allowed" : ""
+                        }`}
+                        disabled={unavailable}
+                        onClick={() => add(p, activeSize)}
+                      >
+                        {!soldOut && <Plus size={13} />}
+                        {soldOut
+                          ? "Produto Esgotado"
+                          : p.in_stock
+                            ? "Adicionar à sacola"
+                            : "Indisponível"}
+                      </Button>
+                    )}
                   </div>
                 </article>
               );
@@ -979,13 +1244,28 @@ export function Storefront() {
       </Button>
       <Dialog open={!!product} onOpenChange={(v) => !v && open(null)}>
         <DialogContent className="modal-product" onOpenAutoFocus={(e) => e.preventDefault()}>
-          {product && (
+          {product && (() => {
+            const modalSoldOut = isProductSoldOut(product);
+            const modalUnavailable = modalSoldOut || !product.in_stock;
+            const modalListingType = getListingType(product);
+            const modalRentalPriceVal = Number(product.rental_price ?? 0);
+            const modalRentalPeriod = getRentalPeriodLabel(product);
+            return (
             <div className="modal-scroll">
-              <img
-                src={product.image_url}
-                alt={product.name}
-                className="w-full object-contain max-h-[55dvh] bg-muted"
-              />
+              <div className="relative bg-muted">
+                <img
+                  src={product.image_url}
+                  alt={product.name}
+                  className={`w-full object-contain max-h-[55dvh] bg-muted ${
+                    modalSoldOut ? "opacity-75 grayscale-25" : ""
+                  }`}
+                />
+                {modalSoldOut && (
+                  <span className="absolute top-3 left-3 bg-foreground/90 text-background px-3 py-1 text-[10px] font-semibold uppercase tracking-wider rounded-xs shadow-xs">
+                    ESGOTADO
+                  </span>
+                )}
+              </div>
               <div className="p-6">
                 <div className="mb-3 flex flex-wrap items-center gap-2">
                   <span
@@ -996,16 +1276,40 @@ export function Storefront() {
                   <span className="eyebrow text-muted-foreground">{product.category}</span>
                 </div>
                 <DialogTitle className="font-display text-3xl">{product.name}</DialogTitle>
-                <div className="flex items-center gap-3 mt-4">
-                  {product.is_on_sale && (
-                    <del className="text-muted-foreground text-sm">{money(product.price)}</del>
-                  )}
-                  <strong className="text-xl">{money(priceOf(product))}</strong>
-                </div>
-                {product.is_on_sale && (
-                  <p className="text-primary text-xs mt-2">
-                    Economize {money(product.price - product.sale_price)}
-                  </p>
+                {modalListingType === "rental" ? (
+                  <div className="mt-4 space-y-2">
+                    <span className="inline-flex items-center rounded-full bg-primary/10 px-3 py-1 text-[11px] font-semibold text-primary">
+                      Disponível para Aluguel
+                    </span>
+                    <div>
+                      <strong className="text-xl text-primary">
+                        Aluguel: {modalRentalPriceVal > 0 ? money(modalRentalPriceVal) : "Consultar"} / {modalRentalPeriod}
+                      </strong>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-3 mt-4">
+                      {product.is_on_sale && (
+                        <del className="text-muted-foreground text-sm">{money(product.price)}</del>
+                      )}
+                      <strong className="text-xl">{money(priceOf(product))}</strong>
+                    </div>
+                    {product.is_on_sale && (
+                      <p className="text-primary text-xs mt-2">
+                        Economize {money(product.price - product.sale_price)}
+                      </p>
+                    )}
+                    {modalListingType === "both" && (
+                      <p className="text-sm text-muted-foreground mt-2">
+                        ou Aluguel:{" "}
+                        <strong className="text-foreground">
+                          {modalRentalPriceVal > 0 ? money(modalRentalPriceVal) : "Consultar"}
+                        </strong>{" "}
+                        / {modalRentalPeriod}
+                      </p>
+                    )}
+                  </>
                 )}
                 {product.sizes.length > 0 && (
                   <div className="mt-5">
@@ -1032,7 +1336,7 @@ export function Storefront() {
                           <button
                             key={size}
                             type="button"
-                            disabled={!product.in_stock}
+                            disabled={modalUnavailable}
                             aria-pressed={isSelected}
                             onClick={() =>
                               setSelectedSizes((prev) => ({
@@ -1054,7 +1358,7 @@ export function Storefront() {
                   </div>
                 )}
                 <DialogDescription className="mt-5 leading-7 text-sm">
-                  {product.description}
+                  {cleanProductDescription(product.description)}
                 </DialogDescription>
                 <dl className="mt-5 text-xs">
                   {product.characteristics.map((c, i) => (
@@ -1068,25 +1372,80 @@ export function Storefront() {
                     </div>
                   ))}
                 </dl>
-                <div className="flex gap-2 mt-6">
-                  <Button
-                    className="flex-1"
-                    size="lg"
-                    onClick={() => {
-                      if (product.in_stock) add(product, getActiveSize(product));
-                      else
-                        window.open(
-                          getWhatsappUrl(
-                            `Olá! Gostaria de ser avisada quando ${product.name} estiver disponível.`,
-                          ),
-                          "_blank",
-                          "noopener,noreferrer",
-                        );
-                    }}
-                  >
-                    <ShoppingBag />
-                    {product.in_stock ? "Adicionar à sacola" : "Avise-me no WhatsApp"}
-                  </Button>
+                <div className="flex flex-wrap gap-2 mt-6">
+                  {modalListingType === "rental" ? (
+                    <Button
+                      className={`flex-1 ${modalUnavailable ? "opacity-60 cursor-not-allowed" : ""}`}
+                      size="lg"
+                      disabled={modalUnavailable}
+                      onClick={() => {
+                        if (modalUnavailable) return;
+                        openRentalModal(product);
+                      }}
+                    >
+                      {modalSoldOut ? "Produto Esgotado" : "📅 Consultar / Alugar no WhatsApp"}
+                    </Button>
+                  ) : modalListingType === "both" ? (
+                    <>
+                      <Button
+                        variant="editorial"
+                        className={`flex-1 ${modalSoldOut ? "opacity-60 cursor-not-allowed" : ""}`}
+                        size="lg"
+                        disabled={modalSoldOut}
+                        onClick={() => {
+                          if (modalSoldOut) return;
+                          if (product.in_stock) add(product, getActiveSize(product));
+                          else
+                            window.open(
+                              getWhatsappUrl(
+                                `Olá! Gostaria de ser avisada quando ${product.name} estiver disponível.`,
+                              ),
+                              "_blank",
+                              "noopener,noreferrer",
+                            );
+                        }}
+                      >
+                        {!modalSoldOut && <ShoppingBag />}
+                        {modalSoldOut ? "Esgotado" : product.in_stock ? "Comprar" : "Avise-me"}
+                      </Button>
+                      <Button
+                        className={`flex-1 ${modalUnavailable ? "opacity-60 cursor-not-allowed" : ""}`}
+                        size="lg"
+                        disabled={modalUnavailable}
+                        onClick={() => {
+                          if (modalUnavailable) return;
+                          openRentalModal(product);
+                        }}
+                      >
+                        Alugar
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      className={`flex-1 ${modalSoldOut ? "opacity-60 cursor-not-allowed" : ""}`}
+                      size="lg"
+                      disabled={modalSoldOut}
+                      onClick={() => {
+                        if (modalSoldOut) return;
+                        if (product.in_stock) add(product, getActiveSize(product));
+                        else
+                          window.open(
+                            getWhatsappUrl(
+                              `Olá! Gostaria de ser avisada quando ${product.name} estiver disponível.`,
+                            ),
+                            "_blank",
+                            "noopener,noreferrer",
+                          );
+                      }}
+                    >
+                      {!modalSoldOut && <ShoppingBag />}
+                      {modalSoldOut
+                        ? "Produto Esgotado"
+                        : product.in_stock
+                          ? "Adicionar à sacola"
+                          : "Avise-me no WhatsApp"}
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
                     size="lg"
@@ -1097,6 +1456,96 @@ export function Storefront() {
                   </Button>
                 </div>
               </div>
+            </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={Boolean(rentalProduct)} onOpenChange={(open) => !open && setRentalProduct(null)}>
+        <DialogContent className="max-w-md">
+          {rentalProduct && (
+            <div className="space-y-5">
+              <div>
+                <DialogTitle className="font-display text-2xl">Consultar aluguel</DialogTitle>
+                <DialogDescription className="mt-1">
+                  Escolha as datas para consultar a disponibilidade da peça.
+                </DialogDescription>
+              </div>
+              <div className="flex items-center gap-4 border-b pb-4">
+                <img
+                  src={rentalProduct.image_url}
+                  alt={rentalProduct.name}
+                  className="size-20 rounded-sm object-cover"
+                />
+                <div>
+                  <p className="font-medium">{rentalProduct.name}</p>
+                  <p className="mt-1 text-sm text-primary">
+                    Aluguel: {Number(rentalProduct.rental_price ?? 0) > 0
+                      ? money(Number(rentalProduct.rental_price))
+                      : "Consultar"} / {getRentalPeriodLabel(rentalProduct)}
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-4">
+                <label className="block space-y-1.5 text-sm font-medium">
+                  Data desejada / retirada *
+                  <input
+                    type="date"
+                    required
+                    min={todayIso}
+                    value={rentalStartDate}
+                    onChange={(event) => setRentalStartDate(event.target.value)}
+                    className="w-full"
+                  />
+                </label>
+                <label className="block space-y-1.5 text-sm font-medium">
+                  Data de devolução (opcional)
+                  <input
+                    type="date"
+                    min={rentalStartDate || todayIso}
+                    value={rentalEndDate}
+                    onChange={(event) => setRentalEndDate(event.target.value)}
+                    className="w-full"
+                  />
+                </label>
+                {rentalProduct.sizes.length > 0 && (
+                  <div>
+                    <p className="mb-2 text-sm font-medium">Tamanho desejado</p>
+                    <div className="flex flex-wrap gap-2" role="group" aria-label="Selecionar tamanho para aluguel">
+                      {rentalProduct.sizes.map((size) => (
+                        <button
+                          key={size}
+                          type="button"
+                          aria-pressed={rentalSize === size}
+                          onClick={() => setRentalSize(size)}
+                          className={`min-h-9 min-w-10 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                            rentalSize === size
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border bg-background text-foreground hover:border-primary/60 hover:text-primary"
+                          }`}
+                        >
+                          {size}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <Button
+                className="w-full"
+                disabled={!rentalStartDate}
+                onClick={() => {
+                  if (!rentalProduct || !rentalStartDate) return;
+                  window.open(
+                    buildRentalWhatsappUrl(rentalProduct, rentalStartDate, rentalEndDate, rentalSize),
+                    "_blank",
+                    "noopener,noreferrer",
+                  );
+                  setRentalProduct(null);
+                }}
+              >
+                Consultar disponibilidade no WhatsApp
+              </Button>
             </div>
           )}
         </DialogContent>
