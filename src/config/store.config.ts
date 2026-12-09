@@ -81,13 +81,13 @@ export const STORE_CONFIG: Record<string, any> & { slug: any; siteUrl: any; name
     mapsUrl: "https://www.google.com/maps/search/?api=1&query=Av.%20Acesita%2C%20264%20-%20Olaria%2C%20Tim%C3%B3teo%20-%20MG",
   },
   theme: {
-    primary: "#141414",
-    primaryHover: "#2E2E2E",
+    primary: "#000000",
+    primaryHover: "#000000",
     secondary: "#E5DFD7",
     background: "#FAFAFA",
     surface: "#F2EFEA",
-    foreground: "#141414",
-    mutedForeground: "#5C5852",
+    foreground: "#000000",
+    mutedForeground: "#585858",
   },
   hero: {
     badge: "14 ANOS REALÇANDO A BELEZA FEMININA • TIMÓTEO - MG",
