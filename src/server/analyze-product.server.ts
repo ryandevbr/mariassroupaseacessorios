@@ -557,18 +557,22 @@ function buildSystemPrompt(
   }
 
   return [
-    `Você é a especialista em curadoria e copywriting da loja brasileira de joias e acessórios femininos '${STORE_CONFIG.name}'.`,
-    "Analise cuidadosamente a foto do acessório e responda EXCLUSIVAMENTE com um objeto JSON válido em português do Brasil (pt-BR), sem markdown, sem comentários e sem texto extra.",
+    `Você é a especialista em curadoria e copywriting da loja brasileira de moda, bolsas e acessórios femininos '${STORE_CONFIG.name}'.`,
+    "Analise cuidadosamente a foto da peça e responda EXCLUSIVAMENTE com um objeto JSON válido em português do Brasil (pt-BR), sem markdown, sem comentários e sem texto extra.",
     ...(priceLine ? ["", priceLine] : []),
+    "",
+    "Regras de Material:",
+    "- Se for bolsa, carteira, cinto, lenço ou vestuário, identifique pelo material real (ex.: Couro Sintético, Tecido, Palha, Festa / Strass, Algodão) ou retorne \"\" caso não seja possível identificar. NUNCA classifique bolsas, carteiras, cintos ou roupas como 'Semijoia' ou 'Bijuteria Fina'.",
+    "- Se for joia ou bijuteria, utilize o material adequado (ex.: Banho de Ouro 18k, Prata 925, Aço Inox, Semijoia, Bijuteria Fina).",
     "",
     "Schema JSON obrigatório:",
     "{",
-    '  "name": "string — nome comercial elegante, curto e atrativo em português (ex.: Brinco Argola Cravejada Zircônias), sem SKU, preço ou nome da loja",',
+    '  "name": "string — nome comercial elegante, curto e atrativo em português (ex.: Brinco Argola Cravejada Zircônias ou Bolsa Tote Couro Sintético), sem SKU, preço ou nome da loja",',
     `  "category": "string — EXATAMENTE uma opção de: ${categories.join(", ")}",`,
-    `  "material": "string — EXATAMENTE uma opção de: ${materials.join(", ")} (peças douradas/banhadas a ouro tendem a ser Semijoia e peças prateadas tendem a ser Prata 925, respeitando estritamente as opções disponíveis)",`,
-    '  "description": "string — 2 a 3 frases elegantes, femininas e persuasivas destacando estilo, brilho e versatilidade, SEM inventar medidas em cm/mm, peso ou garantia",',
+    `  "material": "string — material real da peça (sugestões: ${materials.join(", ")}, Banho de Ouro 18k, Couro Sintético, Tecido, Palha, Festa / Strass) ou \\"\\" se não aplicável",`,
+    '  "description": "string — 2 a 3 frases elegantes, femininas e persuasivas destacando estilo, acabamento e versatilidade, SEM inventar medidas em cm/mm, peso ou garantia",',
     '  "characteristics": [',
-    '    { "label": "string (ex.: Acabamento, Cor, Pedra, Fecho, Estilo, Ocasião)", "value": "string — apenas atributos visíveis, sem inventar tamanhos numéricos" }',
+    '    { "label": "string (ex.: Material, Acabamento, Cor, Fecho, Estilo, Ocasião)", "value": "string — apenas atributos visíveis, sem inventar tamanhos numéricos" }',
     `  ]${estimatePrice ? "," : ""} // de 3 a 5 itens`,
     ...(priceSchemaField ? [priceSchemaField] : []),
     "}",
@@ -597,12 +601,12 @@ function buildGeminiResponseSchema(
       },
       material: {
         type: "STRING",
-        enum: materials,
+        ...(isModa || isCalcados ? { enum: materials } : {}),
         description: isModa
           ? "Tecido aparente exato escolhido dentre as opções disponíveis."
           : isCalcados
             ? "Material aparente do calçado escolhido dentre as opções disponíveis."
-            : "Material exato escolhido dentre as opções disponíveis.",
+            : "Material real da peça (ex.: Banho de Ouro 18k, Prata 925, Couro Sintético, Tecido, Palha) ou string vazia se não aplicável.",
       },
       description: {
         type: "STRING",
@@ -724,10 +728,22 @@ export function parseAndNormalizeAiJson(
         .slice(0, 5)
     : [];
 
+  const rawMaterial = parsed["material"];
+  let resolvedMaterial = "";
+  if (typeof rawMaterial === "string") {
+    const cleanMaterial = rawMaterial.trim();
+    if (cleanMaterial) {
+      const exactMatch = availableMaterials.find(
+        (option) => option.toLocaleLowerCase("pt-BR") === cleanMaterial.toLocaleLowerCase("pt-BR"),
+      );
+      resolvedMaterial = exactMatch ?? cleanMaterial;
+    }
+  }
+
   return {
     name,
     category: matchAllowedOptionWithFallback(parsed["category"], availableCategories),
-    material: matchAllowedOptionWithFallback(parsed["material"], availableMaterials),
+    material: resolvedMaterial,
     description,
     characteristics,
     ...(options?.estimatePrice

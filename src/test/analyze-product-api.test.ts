@@ -199,16 +199,23 @@ describe("POST /api/analyze-product multi-provider cascade", () => {
     expect(json.error).not.toContain("high demand");
   });
 
-  it("falls back safely to the first valid category/material when AI returns out-of-list values", () => {
+  it("falls back safely to the first valid category while preserving flexible or empty material", () => {
     const parsed = parseAndNormalizeAiJson(
-      '```json\n{"name":"Colar Luz","category":"Inexistente","material":"Ouro Maciço","description":"Brilho delicado.","characteristics":[{"label":"Cor","value":"Dourado"}]}\n```',
+      '```json\n{"name":"Bolsa Tote","category":"Inexistente","material":"Couro Sintético","description":"Acabamento estruturado.","characteristics":[{"label":"Cor","value":"Caramelo"}]}\n```',
       ["Colares", "Brincos"],
       ["Semijoia", "Prata 925"],
     );
 
     expect(parsed).not.toBeNull();
     expect(parsed?.category).toBe("Colares");
-    expect(parsed?.material).toBe("Semijoia");
+    expect(parsed?.material).toBe("Couro Sintético");
+
+    const parsedEmptyMaterial = parseAndNormalizeAiJson(
+      '{"name":"Bolsa Palha","category":"Bolsas","material":"","description":"Leve para o dia a dia.","characteristics":[]}',
+      ["Colares", "Bolsas"],
+      ["Semijoia", "Prata 925"],
+    );
+    expect(parsedEmptyMaterial?.material).toBe("");
   });
 
   it("adapts prompt and default options for niche 'moda'", async () => {

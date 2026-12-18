@@ -490,6 +490,7 @@ export function BatchImportDialog({
             is_on_sale: promoPricing.is_on_sale,
             sale_label: promoPricing.sale_label,
             image_url: uploadedImageUrl,
+            images: uploadedImageUrl ? [uploadedImageUrl] : [],
             description: analysis.description.trim(),
             active: autoPublish,
             featured: false,

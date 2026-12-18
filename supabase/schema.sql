@@ -36,6 +36,8 @@ create table if not exists public.products (
   is_on_sale boolean not null default false,
   sale_label text not null default '',
   image_url text not null default '',
+  images jsonb not null default '[]'::jsonb
+    check (jsonb_typeof(images) = 'array'),
   description text not null default '',
   active boolean not null default true,
   featured boolean not null default false,

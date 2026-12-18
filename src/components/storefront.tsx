@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowRight,
@@ -20,6 +20,8 @@ import {
   Gift,
   MapPin,
   X,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -49,7 +51,13 @@ import {
   normalizeCode,
   type CartItem,
 } from "@/services/couponService";
-import { money, priceOf, type Product, type ProductListingType } from "@/data/catalog";
+import {
+  getProductImages,
+  money,
+  priceOf,
+  type Product,
+  type ProductListingType,
+} from "@/data/catalog";
 import { contrastRatio, isLightColor, readableTextOn } from "@/lib/color-contrast";
 
 // Contraste do topo: barra da logo usa a cor principal; aviso usa o fundo neutro do tema.
@@ -262,6 +270,7 @@ export function Storefront() {
   const [sort, setSort] = useState("featured");
   const [visibleCount, setVisibleCount] = useState(PRODUCTS_PER_PAGE);
   const [product, setProduct] = useState<Product | null>(null);
+  const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [rentalProduct, setRentalProduct] = useState<Product | null>(null);
   const [rentalStartDate, setRentalStartDate] = useState("");
   const [rentalEndDate, setRentalEndDate] = useState("");
@@ -272,9 +281,11 @@ export function Storefront() {
   const [ready, setReady] = useState(false);
   const [code, setCode] = useState("");
   const [applied, setApplied] = useState("");
+  const [couponError, setCouponError] = useState("");
   const [name, setName] = useState("");
   const [city, setCity] = useState("");
   const [slide, setSlide] = useState(0);
+  const didAutoOpenFromUrlRef = useRef(false);
 
   const isModa = isFashionNiche();
   const isCalcados = isFootwearNiche();
@@ -308,14 +319,17 @@ export function Storefront() {
   }, []);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || didAutoOpenFromUrlRef.current) return;
     const id = new URL(window.location.href).searchParams.get("produto");
-    if (id) {
-      const p = data.products.find((item) => item.id === id && item.active);
-      if (p) {
-        setProduct(p);
-        document.getElementById("vitrine")?.scrollIntoView();
-      }
+    if (!id) {
+      didAutoOpenFromUrlRef.current = true;
+      return;
+    }
+    const p = data.products.find((item) => item.id === id && item.active);
+    if (p) {
+      didAutoOpenFromUrlRef.current = true;
+      setProduct(p);
+      document.getElementById("vitrine")?.scrollIntoView();
     }
   }, [ready, data.products]);
 
@@ -353,11 +367,20 @@ export function Storefront() {
   }
 
   function open(p: Product | null) {
+    const savedScrollY = typeof window !== "undefined" ? window.scrollY : 0;
+    setActiveImageIndex(0);
     setProduct(p);
     const url = new URL(window.location.href);
     if (p) url.searchParams.set("produto", p.id);
     else url.searchParams.delete("produto");
-    window.history.replaceState({}, "", url);
+    window.history.replaceState(window.history.state, "", url);
+    if (typeof window !== "undefined") {
+      window.requestAnimationFrame(() => {
+        if (window.scrollY !== savedScrollY) {
+          window.scrollTo({ top: savedScrollY, behavior: "instant" as ScrollBehavior });
+        }
+      });
+    }
   }
 
   function add(p: Product, explicitSize?: string) {
@@ -496,7 +519,7 @@ export function Storefront() {
       cart
         .map(
           (i) =>
-            `• *${i.product.name}*${i.selectedSize ? ` — Tam: ${i.selectedSize}` : ""} (${i.product.material})${i.product.is_on_sale ? " (Promoção)" : ""} — Qtd: ${i.quantity} — ${money(priceOf(i.product) * i.quantity)}`,
+            `• *${i.product.name}*${i.selectedSize ? ` — Tam: ${i.selectedSize}` : ""}${i.product.material?.trim() ? ` (${i.product.material.trim()})` : ""}${i.product.is_on_sale ? " (Promoção)" : ""} — Qtd: ${i.quantity} — ${money(priceOf(i.product) * i.quantity)}`,
         )
         .join("\n\n"),
       "",
@@ -596,15 +619,29 @@ export function Storefront() {
 
   return (
     <>
-      {data.announcement.active && data.announcement.text.trim() && (
-        <div className="bg-background text-foreground border-b border-border text-center px-4 py-2.5 text-[10px] sm:text-xs">
-          <a href={data.announcement.link || "#vitrine"} className="inline-flex gap-2 items-center">
-            <Sparkles size={12} className={COUPON_USES_PRIMARY ? "text-primary" : "text-foreground"} />
-            <span>{renderAnnouncementText(data.announcement.text)}</span>
-            <span className="hidden sm:inline text-muted-foreground"> · Enviamos para todo o Brasil</span>
-          </a>
-        </div>
-      )}
+      {data.announcement.active && data.announcement.text.trim() && (() => {
+        const showCouponExclusionHint =
+          !STORE_CONFIG.couponAllowOnSale &&
+          /(cupom|off|\b[A-Z0-9]{5,}\b)/i.test(data.announcement.text) &&
+          !/promo[çc]/i.test(data.announcement.text);
+        return (
+          <div className="bg-background text-foreground border-b border-border text-center px-4 py-2.5 text-[10px] sm:text-xs">
+            <a href={data.announcement.link || "#vitrine"} className="inline-flex flex-wrap justify-center gap-x-2 gap-y-0.5 items-center">
+              <Sparkles size={12} className={COUPON_USES_PRIMARY ? "text-primary" : "text-foreground"} />
+              <span>
+                {renderAnnouncementText(data.announcement.text)}
+                {showCouponExclusionHint && (
+                  <span className="text-muted-foreground font-normal">
+                    {" "}
+                    (exceto peças em promoção)
+                  </span>
+                )}
+              </span>
+              <span className="hidden sm:inline text-muted-foreground"> · Enviamos para todo o Brasil</span>
+            </a>
+          </div>
+        );
+      })()}
       <header
         className={`sticky top-0 z-40 bg-primary border-b ${
           HEADER_IS_LIGHT ? "border-black/10" : "border-white/15"
@@ -824,7 +861,13 @@ export function Storefront() {
                 aria-label="Buscar por nome ou SKU"
                 placeholder="Qual peça você procura?"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  const nextValue = e.target.value;
+                  setQuery(nextValue);
+                  if (nextValue.trim() && effectiveFilter !== "Todos") {
+                    setFilter("Todos");
+                  }
+                }}
                 className="w-full pl-10! bg-muted text-sm"
               />
             </div>
@@ -847,23 +890,63 @@ export function Storefront() {
               const listingType = getListingType(p);
               const rentalPriceVal = Number(p.rental_price ?? 0);
               const rentalPeriod = getRentalPeriodLabel(p);
+              const productImages = getProductImages(p);
+              const primaryImage = productImages[0] ?? p.image_url;
+              const secondaryImage = productImages[1];
               return (
                 <article key={p.id} className="flex flex-col">
-                  <div className="product-image">
+                  <div className="product-image group">
                     <Button
                       variant="ghost"
-                      className="w-full h-full p-0 rounded-none"
+                      className="relative w-full h-full p-0 rounded-none"
                       onClick={() => open(p)}
                       aria-label={`Ver ${p.name}`}
                     >
                       <img
-                        src={p.image_url}
-                        alt={`${p.name} — ${p.material}`}
+                        src={primaryImage}
+                        alt={p.material?.trim() ? `${p.name} — ${p.material.trim()}` : p.name}
                         loading="lazy"
                         decoding="async"
-                        className={soldOut ? "opacity-75 grayscale-25" : undefined}
+                        className={[
+                          soldOut ? "opacity-75 grayscale-25" : "",
+                          secondaryImage
+                            ? "transition-all duration-500 md:group-hover:opacity-0 md:group-hover:scale-105"
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
                       />
+                      {secondaryImage && (
+                        <img
+                          src={secondaryImage}
+                          alt=""
+                          aria-hidden="true"
+                          loading="lazy"
+                          decoding="async"
+                          className={[
+                            "pointer-events-none absolute inset-0 hidden h-full w-full object-cover opacity-0 transition-all duration-500 md:block md:group-hover:opacity-100 md:group-hover:scale-105",
+                            soldOut ? "grayscale-25 md:group-hover:opacity-75" : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                        />
+                      )}
                     </Button>
+                    {productImages.length > 1 && (
+                      <div
+                        aria-label={`${productImages.length} fotos disponíveis`}
+                        className="pointer-events-none absolute bottom-3 right-3 flex items-center gap-1 rounded-full bg-background/85 px-2 py-1 shadow-xs backdrop-blur-xs md:hidden"
+                      >
+                        {productImages.map((_, idx) => (
+                          <span
+                            key={idx}
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              idx === 0 ? "bg-primary" : "bg-foreground/30"
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    )}
                     <div className="absolute top-3 left-3 flex flex-col gap-2 pointer-events-none">
                       {soldOut && (
                         <span className="bg-foreground/90 text-background px-2.5 py-1 text-[9px] font-semibold uppercase tracking-wider rounded-xs shadow-xs">
@@ -894,12 +977,14 @@ export function Storefront() {
                         </span>
                       )}
                     </div>
-                    <span
-                      title={`${materialLabel}: ${p.material}`}
-                      className={`absolute bottom-3 left-3 max-w-[calc(100%-24px)] truncate rounded-sm px-2 py-1 text-[9px] font-medium tracking-wide shadow-xs ${getMaterialBadgeClass(p.material)}`}
-                    >
-                      {p.material}
-                    </span>
+                    {p.material?.trim() && (
+                      <span
+                        title={`${materialLabel}: ${p.material.trim()}`}
+                        className={`absolute bottom-3 left-3 max-w-[calc(100%-24px)] truncate rounded-sm px-2 py-1 text-[9px] font-medium tracking-wide shadow-xs ${getMaterialBadgeClass(p.material)}`}
+                      >
+                        {p.material.trim()}
+                      </span>
+                    )}
                   </div>
                   <Button
                     variant="link"
@@ -1031,7 +1116,19 @@ export function Storefront() {
             </p>
           ) : (
             filteredProducts.length === 0 && (
-              <p className="py-16 text-center text-muted-foreground">Nenhuma peça encontrada.</p>
+              query.trim() && effectiveFilter !== "Todos" ? (
+                <div className="py-16 text-center space-y-3">
+                  <p className="text-muted-foreground">
+                    Nenhum produto encontrado em &ldquo;{effectiveFilter}&rdquo; para &ldquo;
+                    {query.trim()}&rdquo;.
+                  </p>
+                  <Button type="button" variant="outline" onClick={() => setFilter("Todos")}>
+                    Buscar em toda a loja
+                  </Button>
+                </div>
+              ) : (
+                <p className="py-16 text-center text-muted-foreground">Nenhuma peça encontrada.</p>
+              )
             )
           )}
           {filteredProducts.length > 0 && (
@@ -1243,36 +1340,98 @@ export function Storefront() {
         </a>
       </Button>
       <Dialog open={!!product} onOpenChange={(v) => !v && open(null)}>
-        <DialogContent className="modal-product" onOpenAutoFocus={(e) => e.preventDefault()}>
+        <DialogContent
+          className="modal-product"
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
           {product && (() => {
             const modalSoldOut = isProductSoldOut(product);
             const modalUnavailable = modalSoldOut || !product.in_stock;
             const modalListingType = getListingType(product);
             const modalRentalPriceVal = Number(product.rental_price ?? 0);
             const modalRentalPeriod = getRentalPeriodLabel(product);
+            const modalImages = getProductImages(product);
+            const safeImageIndex = activeImageIndex < modalImages.length ? activeImageIndex : 0;
+            const activeModalImage = modalImages[safeImageIndex] ?? product.image_url;
             return (
             <div className="modal-scroll">
               <div className="relative bg-muted">
                 <img
-                  src={product.image_url}
+                  src={activeModalImage}
                   alt={product.name}
                   className={`w-full object-contain max-h-[55dvh] bg-muted ${
                     modalSoldOut ? "opacity-75 grayscale-25" : ""
                   }`}
                 />
+                {modalImages.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="Foto anterior"
+                      onClick={() =>
+                        setActiveImageIndex((prev) =>
+                          (prev - 1 + modalImages.length) % modalImages.length,
+                        )
+                      }
+                      className="absolute left-3 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-background/90 text-foreground shadow-sm border border-border/80 hover:bg-background transition-colors"
+                    >
+                      <ChevronLeft size={18} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Próxima foto"
+                      onClick={() =>
+                        setActiveImageIndex((prev) => (prev + 1) % modalImages.length)
+                      }
+                      className="absolute right-3 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-background/90 text-foreground shadow-sm border border-border/80 hover:bg-background transition-colors"
+                    >
+                      <ChevronRight size={18} />
+                    </button>
+                  </>
+                )}
                 {modalSoldOut && (
                   <span className="absolute top-3 left-3 bg-foreground/90 text-background px-3 py-1 text-[10px] font-semibold uppercase tracking-wider rounded-xs shadow-xs">
                     ESGOTADO
                   </span>
                 )}
               </div>
+              {modalImages.length > 1 && (
+                <div
+                  className="flex gap-2 overflow-x-auto p-3 bg-background/90 border-t"
+                  aria-label="Miniaturas do produto"
+                >
+                  {modalImages.map((imgUrl, idx) => (
+                    <button
+                      key={`${imgUrl}-${idx}`}
+                      type="button"
+                      aria-label={`Ver foto ${idx + 1} de ${product.name}`}
+                      aria-pressed={idx === safeImageIndex}
+                      onClick={() => setActiveImageIndex(idx)}
+                      className={`relative shrink-0 h-16 w-16 overflow-hidden rounded-md border transition-all ${
+                        idx === safeImageIndex
+                          ? "ring-2 ring-primary border-primary"
+                          : "border-border/80 opacity-75 hover:opacity-100"
+                      }`}
+                    >
+                      <img
+                        src={imgUrl}
+                        alt=""
+                        className="h-full w-full object-cover"
+                      />
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="p-6">
                 <div className="mb-3 flex flex-wrap items-center gap-2">
-                  <span
-                    className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-medium tracking-wide ${getMaterialBadgeClass(product.material)}`}
-                  >
-                    {materialLabel}: {product.material}
-                  </span>
+                  {product.material?.trim() && (
+                    <span
+                      className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-medium tracking-wide ${getMaterialBadgeClass(product.material)}`}
+                    >
+                      {materialLabel}: {product.material.trim()}
+                    </span>
+                  )}
                   <span className="eyebrow text-muted-foreground">{product.category}</span>
                 </div>
                 <DialogTitle className="font-display text-3xl">{product.name}</DialogTitle>
@@ -1595,9 +1754,11 @@ export function Storefront() {
                             Tamanho: {i.selectedSize}
                           </p>
                         )}
-                        <p className="text-[10px] text-muted-foreground mt-1">
-                          {materialLabel}: {i.product.material}
-                        </p>
+                        {i.product.material?.trim() && (
+                          <p className="text-[10px] text-muted-foreground mt-1">
+                            {materialLabel}: {i.product.material.trim()}
+                          </p>
+                        )}
                         <p className="text-xs mt-2">{money(priceOf(i.product))}</p>
                         <div className="flex items-center justify-between mt-2">
                           <div className="flex items-center gap-2">
@@ -1667,7 +1828,10 @@ export function Storefront() {
                         aria-label="Cupom de desconto"
                         placeholder="Seu cupom"
                         value={code}
-                        onChange={(e) => setCode(normalizeCode(e.target.value))}
+                        onChange={(e) => {
+                          setCode(normalizeCode(e.target.value));
+                          setCouponError("");
+                        }}
                       />
                       <Button
                         className="h-auto"
@@ -1675,8 +1839,11 @@ export function Storefront() {
                         onClick={() => {
                           const found = data.coupons.find((c) => c.code === normalizeCode(code));
                           const result = calculateCoupon(cart, found);
-                          if (result.error) toast.error(result.error);
-                          else {
+                          if (result.error) {
+                            setCouponError(result.error);
+                            toast.error(result.error);
+                          } else {
+                            setCouponError("");
                             setApplied(normalizeCode(code));
                             toast.success("Cupom aplicado!");
                           }
@@ -1686,6 +1853,11 @@ export function Storefront() {
                       </Button>
                     </div>
                   </label>
+                  {couponError && !applied && (
+                    <p className="mt-2 text-xs text-destructive" role="alert">
+                      {couponError}
+                    </p>
+                  )}
                   {applied && (
                     <div className="mt-2 text-xs">
                       <div className="flex items-center justify-between text-primary">
@@ -1697,17 +1869,22 @@ export function Storefront() {
                           variant="ghost"
                           size="icon"
                           aria-label="Remover cupom"
-                          onClick={() => setApplied("")}
+                          onClick={() => {
+                            setApplied("");
+                            setCouponError("");
+                          }}
                         >
                           <X />
                         </Button>
                       </div>
                       {totals.error ? (
-                        <p className="text-destructive">{totals.error}</p>
+                        <p className="text-destructive" role="alert">
+                          {totals.error}
+                        </p>
                       ) : (
                         totals.mixed && (
                           <p className="text-muted-foreground">
-                            Cupom aplicado apenas nos itens sem promoção.
+                            Desconto aplicado nas peças de preço cheio (itens já em promoção não acumulam cupom).
                           </p>
                         )
                       )}

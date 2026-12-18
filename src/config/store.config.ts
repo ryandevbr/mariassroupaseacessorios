@@ -53,6 +53,7 @@ export interface StoreConfig {
   aboutText?: string;
   enableAiDemoPricing: boolean;
   enable_rental?: boolean;
+  couponAllowOnSale?: boolean;
   splashScreen?: StoreSplashScreenConfig | undefined;
 }
 
@@ -98,6 +99,16 @@ export const STORE_CONFIG: Record<string, any> & { slug: any; siteUrl: any; name
 };
 
 export const ACTIVE_STORE_SLUG = STORE_CONFIG.slug.trim().toLowerCase() || "loja-modelo";
+
+export const FLEXIBLE_MATERIAL_SUGGESTIONS = [
+  "Banho de Ouro 18k",
+  "Prata 925",
+  "Aço Inox",
+  "Couro Sintético",
+  "Tecido",
+  "Palha",
+  "Festa / Strass",
+] as const;
 
 export const QUICK_SIZES = [
   "PP",

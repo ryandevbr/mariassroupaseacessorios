@@ -19,6 +19,7 @@ export interface Product {
   rental_price?: number | null;
   rental_period?: string | null;
   image_url: string;
+  images?: string[] | undefined;
   description: string;
   active: boolean;
   featured: boolean;

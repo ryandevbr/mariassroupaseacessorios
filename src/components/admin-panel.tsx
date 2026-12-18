@@ -53,6 +53,7 @@ import {
   uploadStoreImage,
 } from "@/services/storageService";
 import {
+  FLEXIBLE_MATERIAL_SUGGESTIONS,
   NICHE_CATALOG_DEFAULTS,
   STORE_CONFIG,
   getDefaultBannerAlt,
@@ -66,6 +67,7 @@ import {
   toggleQuickSize,
 } from "@/config/store.config";
 import {
+  getProductImages,
   money,
   priceOf,
   type AdminProfile,
@@ -138,6 +140,8 @@ export function AdminPanel() {
   const [storyProduct, setStoryProduct] = useState<Product | null>(null);
   const [togglingSoldOutId, setTogglingSoldOutId] = useState<string | null>(null);
   const [sizeInfo, setSizeInfo] = useState("");
+  const [photoUrlInput, setPhotoUrlInput] = useState("");
+  const [pendingFiles, setPendingFiles] = useState<Array<{ previewUrl: string; file: File }>>([]);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [autoFillOnUpload, setAutoFillOnUpload] = useState(true);
@@ -177,8 +181,9 @@ export function AdminPanel() {
   const materialLabelPluralLower = materialLabelPlural.toLowerCase();
   const defaultBannerAlt = getDefaultBannerAlt();
 
-  const cleanupPendingUploads = (keepUrl?: string) => {
-    const toDelete = pendingUploadsRef.current.filter((url) => url && url !== keepUrl);
+  const cleanupPendingUploads = (keepUrls?: string | string[]) => {
+    const kept = new Set(Array.isArray(keepUrls) ? keepUrls : keepUrls ? [keepUrls] : []);
+    const toDelete = pendingUploadsRef.current.filter((url) => url && !kept.has(url));
     pendingUploadsRef.current = [];
     for (const url of toDelete) {
       void deleteStoreImage(url);
@@ -245,6 +250,18 @@ export function AdminPanel() {
     };
   }, [navigate]);
 
+  const clearPendingProductFiles = (filesToClear?: Array<{ previewUrl: string; file: File }>) => {
+    const list = filesToClear ?? pendingFiles;
+    for (const item of list) {
+      if (item.previewUrl.startsWith("blob:") && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    }
+    if (!filesToClear) {
+      setPendingFiles([]);
+    }
+  };
+
   const handleSaveProduct = async () => {
     if (!edit) return;
     const listingType: ProductListingType = edit.listing_type ?? "sale";
@@ -271,8 +288,45 @@ export function AdminPanel() {
 
     setSaving(true);
     try {
+      const currentImages = getProductImages(edit);
+      const pendingByPreview = new Map(pendingFiles.map((item) => [item.previewUrl, item]));
+      const activePending = currentImages
+        .map((url) => pendingByPreview.get(url))
+        .filter((entry): entry is { previewUrl: string; file: File } => Boolean(entry));
+
+      const uploadedByPreview = new Map<string, string>();
+      if (activePending.length > 0) {
+        setUploading(true);
+        try {
+          const uploadedResults = await Promise.all(
+            activePending.map(async (entry) => {
+              const normalizedFile = await normalizeImageFile(entry.file);
+              const uploaded = await uploadStoreImage(normalizedFile, "products");
+              return { previewUrl: entry.previewUrl, url: uploaded.url };
+            }),
+          );
+          for (const item of uploadedResults) {
+            uploadedByPreview.set(item.previewUrl, item.url);
+            pendingUploadsRef.current.push(item.url);
+          }
+        } finally {
+          setUploading(false);
+        }
+      }
+
+      const finalImages = Array.from(
+        new Set(
+          currentImages
+            .map((url) => uploadedByPreview.get(url) ?? url)
+            .map((url) => url.trim())
+            .filter(Boolean),
+        ),
+      );
+
       const productToSave: Product = {
         ...edit,
+        image_url: finalImages[0] ?? "",
+        images: finalImages,
         listing_type: listingType,
         price: listingType === "rental" ? Math.max(0, Number(edit.price || 0)) : Number(edit.price),
         is_on_sale: listingType === "rental" ? false : edit.is_on_sale,
@@ -289,8 +343,10 @@ export function AdminPanel() {
           rentalSettingError = err;
         }
       }
-      cleanupPendingUploads(productToSave.image_url);
+      cleanupPendingUploads(finalImages);
+      clearPendingProductFiles();
       setEdit(null);
+      setPhotoUrlInput("");
       if (rentalSettingError) {
         const detail =
           rentalSettingError instanceof Error
@@ -427,7 +483,8 @@ export function AdminPanel() {
           ? validCategories.find((c) => optionLookupKey(c) === optionLookupKey(analysis.category))
           : undefined;
         const matchedMaterial = analysis.material
-          ? validMaterials.find((m) => optionLookupKey(m) === optionLookupKey(analysis.material))
+          ? (validMaterials.find((m) => optionLookupKey(m) === optionLookupKey(analysis.material)) ??
+            analysis.material.trim())
           : undefined;
 
         const aiChars = analysis.characteristics.map((item) => ({
@@ -526,10 +583,112 @@ export function AdminPanel() {
     }
   }
 
+  async function stageProductPhotos(files: File[]) {
+    if (files.length === 0) return;
+    const sessionId = productModalSessionRef.current;
+
+    const staged = files.map((file) => {
+      const previewUrl =
+        typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+          ? URL.createObjectURL(file)
+          : `pending://${crypto.randomUUID()}-${file.name}`;
+      return { previewUrl, file };
+    });
+
+    setPendingFiles((prev) => [...prev, ...staged]);
+    setEdit((prev) => {
+      if (!prev) return prev;
+      const existing = getProductImages(prev);
+      const nextImages = [...existing, ...staged.map((item) => item.previewUrl)];
+      return {
+        ...prev,
+        image_url: nextImages[0] ?? "",
+        images: nextImages,
+      };
+    });
+
+    const firstFile = files[0];
+    if (firstFile) {
+      lastProductFileRef.current = firstFile;
+      if (autoFillOnUpload && sessionId === productModalSessionRef.current) {
+        try {
+          const normalizedFirst = await normalizeImageFile(firstFile);
+          lastProductFileRef.current = normalizedFirst;
+          if (sessionId === productModalSessionRef.current) {
+            void runAiAnalysis({
+              mode: "auto",
+              file: normalizedFirst,
+            });
+          }
+        } catch {
+          // Mantém o arquivo staged; eventual erro será tratado no envio
+        }
+      }
+    }
+  }
+
   const handleProductPhotoChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const f = e.target.files?.[0];
-    if (f) void upload(f, "product");
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    if (files.length > 0) void stageProductPhotos(files);
     e.target.value = "";
+  };
+
+  const handleSetCoverImage = (index: number) => {
+    setEdit((prev) => {
+      if (!prev) return prev;
+      const images = getProductImages(prev);
+      const chosen = images[index];
+      if (!chosen || index === 0) return prev;
+      const nextImages = [chosen, ...images.filter((_, i) => i !== index)];
+      return {
+        ...prev,
+        image_url: nextImages[0] ?? "",
+        images: nextImages,
+      };
+    });
+  };
+
+  const handleRemoveProductImage = (index: number) => {
+    const removedUrl = edit ? getProductImages(edit)[index] : undefined;
+    if (removedUrl) {
+      setPendingFiles((prev) => {
+        const target = prev.find((item) => item.previewUrl === removedUrl);
+        if (target?.previewUrl.startsWith("blob:") && typeof URL.revokeObjectURL === "function") {
+          URL.revokeObjectURL(target.previewUrl);
+        }
+        return prev.filter((item) => item.previewUrl !== removedUrl);
+      });
+    }
+    setEdit((prev) => {
+      if (!prev) return prev;
+      const images = getProductImages(prev);
+      const nextImages = images.filter((_, i) => i !== index);
+      if (nextImages.length === 0) {
+        lastProductFileRef.current = null;
+      }
+      return {
+        ...prev,
+        image_url: nextImages[0] ?? "",
+        images: nextImages,
+      };
+    });
+  };
+
+  const handleAddPhotoUrl = () => {
+    const clean = photoUrlInput.trim();
+    if (!clean) return;
+    lastProductFileRef.current = null;
+    setEdit((prev) => {
+      if (!prev) return prev;
+      const existing = getProductImages(prev);
+      const nextImages = existing.includes(clean) ? existing : [...existing, clean];
+      return {
+        ...prev,
+        image_url: nextImages[0] ?? "",
+        images: nextImages,
+      };
+    });
+    setPhotoUrlInput("");
   };
 
   const handleCreateInlineOption = async (type: CatalogOptionType) => {
@@ -608,16 +767,17 @@ export function AdminPanel() {
     setAnalyzingAi(false);
     setAutoFillOnUpload(true);
     setSizeInfo("");
+    setPhotoUrlInput("");
+    clearPendingProductFiles();
     setInlineOptionType(null);
     setInlineOptionValue("");
     const defaultCategory = effectiveCategoryNames[0] ?? nicheDefaults.categories[0] ?? "";
-    const defaultMaterial = effectiveMaterialNames[0] ?? nicheDefaults.materials[0] ?? "";
     setEdit({
       id: crypto.randomUUID(),
       name: "",
       sku: "",
       category: defaultCategory,
-      material: defaultMaterial,
+      material: "",
       price: 0,
       sale_price: 0,
       is_on_sale: false,
@@ -626,6 +786,7 @@ export function AdminPanel() {
       rental_price: null,
       rental_period: "Por evento",
       image_url: "",
+      images: [],
       description: "",
       active: true,
       featured: false,
@@ -917,12 +1078,17 @@ export function AdminPanel() {
                   >
                     <div className="relative">
                       <img
-                        src={p.image_url}
+                        src={getProductImages(p)[0] ?? p.image_url}
                         alt={p.name}
                         className={`w-full aspect-square object-cover rounded ${
                           soldOut ? "opacity-75 grayscale-25" : ""
                         }`}
                       />
+                      {getProductImages(p).length > 1 && (
+                        <span className="absolute bottom-1 right-1 rounded bg-background/90 text-foreground px-1.5 py-0.5 text-[9px] font-semibold shadow-xs border border-border/80">
+                          +{getProductImages(p).length - 1}
+                        </span>
+                      )}
                       {soldOut && (
                         <span className="absolute bottom-1 left-1 right-1 text-center rounded bg-foreground/90 text-background px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider">
                           ESGOTADO
@@ -960,7 +1126,8 @@ export function AdminPanel() {
                       </div>
                       <p className="text-[11px] text-muted-foreground mt-1">
                         {p.sku ? `${p.sku} · ` : ""}
-                        {p.category} · {p.material}
+                        {p.category}
+                        {p.material?.trim() ? ` · ${p.material.trim()}` : ""}
                         {showSizes && p.sizes.length > 0 ? ` · Tam: ${p.sizes.join(", ")}` : ""}
                       </p>
                       <div className="flex gap-3 mt-3 flex-wrap">
@@ -1050,8 +1217,11 @@ export function AdminPanel() {
                           setAutoFillOnUpload(false);
                           setEdit({
                             ...structuredClone(p),
+                            image_url: getProductImages(p)[0] ?? p.image_url,
+                            images: getProductImages(p),
                             sizes: showSizes && Array.isArray(p.sizes) ? [...p.sizes] : [],
                           });
+                          clearPendingProductFiles();
                           setSizeInfo("");
                           setInlineOptionType(null);
                           setInlineOptionValue("");
@@ -1533,6 +1703,7 @@ export function AdminPanel() {
             lastProductFileRef.current = null;
             setAnalyzingAi(false);
             cleanupPendingUploads();
+            clearPendingProductFiles();
             setInlineOptionType(null);
             setInlineOptionValue("");
             setEdit(null);
@@ -1547,11 +1718,23 @@ export function AdminPanel() {
             {data.products.some((p) => p.id === edit?.id) ? "Editar produto" : "Novo produto"}
           </DialogTitle>
           <DialogDescription>Detalhes da peça</DialogDescription>
-          {edit && (
+          {edit && (() => {
+            const editImages = getProductImages(edit);
+            const coverImage = editImages[0] ?? edit.image_url;
+            return (
             <div className="overflow-y-auto min-h-0 space-y-5 pr-1">
               <div className="rounded-lg border bg-muted/40 p-4 space-y-3">
                 <div className="space-y-2">
-                  <span className="block text-xs font-medium text-foreground">Foto principal</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="block text-xs font-medium text-foreground">
+                      Fotos do produto
+                    </span>
+                    {editImages.length > 0 && (
+                      <span className="text-[11px] text-muted-foreground">
+                        {editImages.length} {editImages.length === 1 ? "foto" : "fotos"}
+                      </span>
+                    )}
+                  </div>
                   <input
                     ref={productGalleryInputRef}
                     type="file"
@@ -1593,25 +1776,75 @@ export function AdminPanel() {
                     </Button>
                   </div>
                 </div>
-                {edit.image_url && (
-                  <img
-                    src={edit.image_url}
-                    alt="Prévia da peça"
-                    className="h-40 w-full rounded object-contain bg-background border"
-                  />
+                {editImages.length > 0 && (
+                  <div
+                    className="grid grid-cols-3 sm:grid-cols-4 gap-2.5"
+                    aria-label="Miniaturas das fotos do produto"
+                  >
+                    {editImages.map((imgUrl, index) => (
+                      <div
+                        key={`${imgUrl}-${index}`}
+                        className={`relative group rounded-md border bg-background overflow-hidden ${
+                          index === 0 ? "ring-2 ring-primary border-primary" : ""
+                        }`}
+                      >
+                        <img
+                          src={imgUrl}
+                          alt={`Foto ${index + 1} da peça`}
+                          className="aspect-square w-full object-cover"
+                        />
+                        {index === 0 ? (
+                          <span className="absolute top-1 left-1 rounded bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground shadow-xs">
+                            Capa
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleSetCoverImage(index)}
+                            className="absolute bottom-1 left-1 right-1 rounded bg-background/95 px-1.5 py-0.5 text-[10px] font-medium text-foreground shadow-xs border border-border/80 hover:bg-primary hover:text-primary-foreground transition-colors"
+                          >
+                            Tornar Capa
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          aria-label={`Remover foto ${index + 1}`}
+                          title="Remover"
+                          onClick={() => handleRemoveProductImage(index)}
+                          className="absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-foreground/85 text-background hover:bg-destructive hover:text-destructive-foreground transition-colors shadow-xs"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 )}
-                {uploading && <p className="text-xs text-muted-foreground">Enviando foto...</p>}
+                {uploading && <p className="text-xs text-muted-foreground">Enviando foto(s)...</p>}
                 {sizeInfo && <p className="text-xs text-primary">Foto comprimida: {sizeInfo}</p>}
                 <label>
-                  Ou URL da foto
-                  <input
-                    value={edit.image_url.startsWith("data:") ? "" : edit.image_url}
-                    onChange={(e) => {
-                      lastProductFileRef.current = null;
-                      setEdit({ ...edit, image_url: e.target.value });
-                    }}
-                    placeholder="https://..."
-                  />
+                  Adicionar foto por URL
+                  <div className="flex gap-2">
+                    <input
+                      value={photoUrlInput}
+                      onChange={(e) => setPhotoUrlInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleAddPhotoUrl();
+                        }
+                      }}
+                      placeholder="https://..."
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="shrink-0"
+                      disabled={!photoUrlInput.trim()}
+                      onClick={handleAddPhotoUrl}
+                    >
+                      Adicionar
+                    </Button>
+                  </div>
                 </label>
                 <div className="pt-2 border-t space-y-2.5">
                   <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer">
@@ -1629,9 +1862,9 @@ export function AdminPanel() {
                     disabled={
                       uploading ||
                       analyzingAi ||
-                      (!lastProductFileRef.current && !isAnalyzableImageUrl(edit.image_url))
+                      (!lastProductFileRef.current && !isAnalyzableImageUrl(coverImage))
                     }
-                    onClick={() => void runAiAnalysis({ mode: "manual" })}
+                    onClick={() => void runAiAnalysis({ mode: "manual", imageUrl: coverImage })}
                   >
                     {analyzingAi ? (
                       <>
@@ -1744,30 +1977,81 @@ export function AdminPanel() {
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="product-material" className="text-xs text-muted-foreground">
-                      {materialLabel}
+                      {materialLabel} <span className="font-normal">(opcional)</span>
                     </label>
-                    <button
-                      type="button"
-                      className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
-                      onClick={() => {
-                        setInlineOptionType((prev) => (prev === "material" ? null : "material"));
-                        setInlineOptionValue("");
-                      }}
-                    >
-                      + Novo
-                    </button>
+                    <div className="flex items-center gap-3">
+                      {edit.material.trim() && (
+                        <button
+                          type="button"
+                          className="text-[11px] font-medium text-muted-foreground hover:text-foreground hover:underline cursor-pointer"
+                          onClick={() => setEdit({ ...edit, material: "" })}
+                        >
+                          Limpar
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                        onClick={() => {
+                          setInlineOptionType((prev) => (prev === "material" ? null : "material"));
+                          setInlineOptionValue("");
+                        }}
+                      >
+                        + Novo
+                      </button>
+                    </div>
                   </div>
-                  <select
+                  <input
                     id="product-material"
+                    list="product-material-suggestions"
                     value={edit.material}
                     onChange={(e) => setEdit({ ...edit, material: e.target.value })}
+                    placeholder={
+                      isModa
+                        ? "Ex.: Linho, Alfaiataria, Algodão (opcional)"
+                        : isCalcados
+                          ? "Ex.: Couro, Napa, Camurça (opcional)"
+                          : "Ex.: Banho de Ouro 18k, Couro Sintético, Palha (opcional)"
+                    }
+                  />
+                  <datalist id="product-material-suggestions">
+                    {mergeOptionValues(formMaterials, [...FLEXIBLE_MATERIAL_SUGGESTIONS]).map(
+                      (m) => (
+                        <option key={m} value={m} />
+                      ),
+                    )}
+                  </datalist>
+                  <div
+                    className="flex flex-wrap gap-1.5 pt-1"
+                    role="group"
+                    aria-label={`Sugestões de ${materialLabelLower}`}
                   >
-                    {formMaterials.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
+                    {mergeOptionValues([...FLEXIBLE_MATERIAL_SUGGESTIONS], formMaterials)
+                      .slice(0, 10)
+                      .map((suggestion) => {
+                        const isActive =
+                          optionLookupKey(edit.material) === optionLookupKey(suggestion);
+                        return (
+                          <button
+                            key={suggestion}
+                            type="button"
+                            onClick={() =>
+                              setEdit({
+                                ...edit,
+                                material: isActive ? "" : suggestion,
+                              })
+                            }
+                            className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
+                              isActive
+                                ? "border-primary bg-primary text-primary-foreground"
+                                : "border-border bg-background text-muted-foreground hover:border-primary/60 hover:text-foreground"
+                            }`}
+                          >
+                            {suggestion}
+                          </button>
+                        );
+                      })}
+                  </div>
                   {inlineOptionType === "material" && (
                     <div className="rounded-md border bg-muted/60 p-2.5 space-y-2">
                       <input
@@ -2110,7 +2394,8 @@ export function AdminPanel() {
                 {saving ? "Salvando..." : "Salvar produto"}
               </Button>
             </div>
-          )}
+            );
+          })()}
         </DialogContent>
       </Dialog>
       <Dialog open={!!coupon} onOpenChange={(v) => !v && setCoupon(null)}>

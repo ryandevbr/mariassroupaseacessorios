@@ -10,6 +10,8 @@ export const getRouter = () => {
     routeTree,
     context: { queryClient },
     scrollRestoration: true,
+    // Mantém a mesma chave de scroll para mudanças apenas de query string (?produto=...)
+    getScrollRestorationKey: (location) => location.pathname,
     // Lets Query own freshness; set caching defaults on the QueryClient, not the router.
     defaultPreloadStaleTime: 0,
   });

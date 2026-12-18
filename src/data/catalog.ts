@@ -21,6 +21,7 @@ import type {
   StoreSettings,
 } from "@/types";
 
+export { getProductImages } from "@/lib/supabase";
 export type {
   AdminProfile,
   Banner,

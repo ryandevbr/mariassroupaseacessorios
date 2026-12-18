@@ -29,6 +29,12 @@ export function requireSupabase(): SupabaseClient {
 }
 
 export const PRODUCT_SELECT_COLUMNS =
+  "id, name, sku, category, material, price, sale_price, is_on_sale, sale_label, listing_type, rental_price, rental_period, image_url, images, description, active, featured, in_stock, characteristics, sizes";
+
+export const PRODUCT_SELECT_COLUMNS_NO_RENTAL =
+  "id, name, sku, category, material, price, sale_price, is_on_sale, sale_label, image_url, images, description, active, featured, in_stock, characteristics, sizes";
+
+export const PRODUCT_SELECT_COLUMNS_NO_IMAGES =
   "id, name, sku, category, material, price, sale_price, is_on_sale, sale_label, listing_type, rental_price, rental_period, image_url, description, active, featured, in_stock, characteristics, sizes";
 
 export const PRODUCT_SELECT_COLUMNS_LEGACY =
@@ -48,6 +54,7 @@ export interface ProductRow {
   rental_price?: number | string | null;
   rental_period?: string | null;
   image_url: string | null;
+  images?: unknown;
   description: string | null;
   active: boolean;
   featured: boolean;
@@ -89,18 +96,62 @@ export function parseProductSizes(raw: unknown): string[] {
   return result;
 }
 
+export function parseProductImages(raw: unknown, fallbackImageUrl?: string | null): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  let items: unknown = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        items = JSON.parse(trimmed) as unknown;
+      } catch {
+        items = trimmed ? [trimmed] : [];
+      }
+    } else if (trimmed) {
+      items = [trimmed];
+    }
+  }
+
+  if (Array.isArray(items)) {
+    for (const item of items) {
+      if (typeof item !== "string") continue;
+      const clean = item.trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      result.push(clean);
+    }
+  }
+
+  if (result.length > 0) {
+    return result;
+  }
+
+  const fallback = typeof fallbackImageUrl === "string" ? fallbackImageUrl.trim() : "";
+  return fallback ? [fallback] : [];
+}
+
+export function getProductImages(
+  product: Pick<Product, "image_url" | "images"> & { image?: string | null },
+): string[] {
+  return parseProductImages(product.images, product.image_url || product.image);
+}
+
 export function mapProductRow(row: ProductRow): Product {
   const listingType = normalizeListingType(row.listing_type);
   const parsedRentalPrice =
     row.rental_price != null && Number.isFinite(Number(row.rental_price)) && Number(row.rental_price) > 0
       ? Number(row.rental_price)
       : null;
+  const images = parseProductImages(row.images, row.image_url);
+  const coverImage = images[0] ?? row.image_url?.trim() ?? "";
   const mapped: Product = {
     id: row.id,
     name: row.name,
     sku: row.sku ?? "",
     category: row.category,
-    material: row.material,
+    material: (row.material ?? "").trim(),
     price: Number(row.price),
     sale_price: Number(row.sale_price ?? 0),
     is_on_sale: Boolean(row.is_on_sale),
@@ -108,7 +159,8 @@ export function mapProductRow(row: ProductRow): Product {
     listing_type: listingType,
     rental_price: parsedRentalPrice,
     rental_period: row.rental_period?.trim() || null,
-    image_url: row.image_url ?? "",
+    image_url: coverImage,
+    images,
     description: row.description ?? "",
     active: Boolean(row.active),
     featured: Boolean(row.featured),
@@ -122,7 +174,11 @@ export function mapProductRow(row: ProductRow): Product {
   return mapped;
 }
 
-export function toProductPayload(product: Product, includeRental = true) {
+export function toProductPayload(
+  product: Product,
+  includeRental = true,
+  includeImages = true,
+) {
   const listingType = normalizeListingType(product.listing_type);
   const rentalPrice =
     listingType !== "sale" && product.rental_price != null && Number(product.rental_price) > 0
@@ -132,6 +188,8 @@ export function toProductPayload(product: Product, includeRental = true) {
     listingType !== "sale" && product.rental_period?.trim()
       ? product.rental_period.trim()
       : null;
+  const normalizedImages = getProductImages(product);
+  const coverImage = normalizedImages[0] ?? product.image_url.trim();
 
   const base = {
     id: product.id || crypto.randomUUID(),
@@ -139,14 +197,15 @@ export function toProductPayload(product: Product, includeRental = true) {
     name: product.name.trim(),
     sku: product.sku.trim(),
     category: product.category,
-    material: product.material,
+    material: (product.material ?? "").trim(),
     price: Number(product.price),
     sale_price: product.is_on_sale
       ? Number(product.sale_price)
       : Math.max(0, Number(product.sale_price || 0)),
     is_on_sale: Boolean(product.is_on_sale),
     sale_label: product.sale_label.trim(),
-    image_url: product.image_url.trim(),
+    image_url: coverImage,
+    ...(includeImages ? { images: normalizedImages } : {}),
     description: product.description.trim(),
     active: Boolean(product.active),
     featured: Boolean(product.featured),

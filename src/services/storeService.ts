@@ -15,8 +15,12 @@ import {
 import {
   PRODUCT_SELECT_COLUMNS,
   PRODUCT_SELECT_COLUMNS_LEGACY,
+  PRODUCT_SELECT_COLUMNS_NO_IMAGES,
+  PRODUCT_SELECT_COLUMNS_NO_RENTAL,
+  getProductImages,
   isSupabaseConfigured,
   mapProductRow,
+  parseProductImages,
   parseProductSizes,
   requireSupabase,
   supabase,
@@ -157,10 +161,18 @@ export function loadStore(): StoreData {
     if (!raw) return structuredClone(initialData);
     const parsed = JSON.parse(raw) as Partial<StoreData>;
     const normalizedProducts = Array.isArray(parsed.products)
-      ? parsed.products.map((item) => ({
-          ...item,
-          sizes: parseProductSizes((item as { sizes?: unknown }).sizes),
-        }))
+      ? parsed.products.map((item) => {
+          const parsedImages = parseProductImages(
+            (item as { images?: unknown }).images,
+            item.image_url,
+          );
+          return {
+            ...item,
+            image_url: parsedImages[0] ?? item.image_url ?? "",
+            images: parsedImages,
+            sizes: parseProductSizes((item as { sizes?: unknown }).sizes),
+          };
+        })
       : structuredClone(initialData.products);
     return {
       ...structuredClone(initialData),
@@ -237,27 +249,47 @@ export async function fetchStoreData(scope: StoreScope = "public"): Promise<Stor
   let productRows = (productsRes.data ?? []) as ProductRow[];
   if (productsRes.error) {
     const errMsg = productsRes.error.message || "";
-    if (
+    const isMissingColumnError =
       productsRes.error.code === "42703" ||
       productsRes.error.code === "PGRST204" ||
       errMsg.includes("sizes") ||
+      errMsg.includes("images") ||
       errMsg.includes("listing_type") ||
-      errMsg.includes("rental_")
-    ) {
-      let fallbackProductsQuery = supabase
-        .from("products")
-        .select(PRODUCT_SELECT_COLUMNS_LEGACY)
-        .eq("store_slug", ACTIVE_STORE_SLUG)
-        .order("featured", { ascending: false })
-        .order("created_at", { ascending: false });
-      if (scope === "public") {
-        fallbackProductsQuery = fallbackProductsQuery.eq("active", true);
+      errMsg.includes("rental_");
+    if (isMissingColumnError) {
+      const missingRentalOnly =
+        (errMsg.includes("listing_type") || errMsg.includes("rental_")) && !errMsg.includes("images");
+      const missingImagesOnly =
+        errMsg.includes("images") && !errMsg.includes("listing_type") && !errMsg.includes("rental_");
+      const candidateSelects = missingRentalOnly
+        ? [PRODUCT_SELECT_COLUMNS_NO_RENTAL, PRODUCT_SELECT_COLUMNS_LEGACY]
+        : missingImagesOnly
+          ? [PRODUCT_SELECT_COLUMNS_NO_IMAGES, PRODUCT_SELECT_COLUMNS_LEGACY]
+          : [PRODUCT_SELECT_COLUMNS_NO_RENTAL, PRODUCT_SELECT_COLUMNS_NO_IMAGES, PRODUCT_SELECT_COLUMNS_LEGACY];
+
+      let resolved = false;
+      let lastFallbackError = productsRes.error;
+      for (const selectColumns of candidateSelects) {
+        let fallbackProductsQuery = supabase
+          .from("products")
+          .select(selectColumns)
+          .eq("store_slug", ACTIVE_STORE_SLUG)
+          .order("featured", { ascending: false })
+          .order("created_at", { ascending: false });
+        if (scope === "public") {
+          fallbackProductsQuery = fallbackProductsQuery.eq("active", true);
+        }
+        const fallbackRes = await fallbackProductsQuery;
+        if (!fallbackRes.error) {
+          productRows = (fallbackRes.data ?? []) as unknown as ProductRow[];
+          resolved = true;
+          break;
+        }
+        lastFallbackError = fallbackRes.error;
       }
-      const fallbackRes = await fallbackProductsQuery;
-      if (fallbackRes.error) {
-        throw new Error(`Erro ao carregar produtos: ${fallbackRes.error.message}`);
+      if (!resolved) {
+        throw new Error(`Erro ao carregar produtos: ${lastFallbackError.message}`);
       }
-      productRows = (fallbackRes.data ?? []) as ProductRow[];
     } else {
       throw new Error(`Erro ao carregar produtos: ${productsRes.error.message}`);
     }
@@ -367,7 +399,7 @@ function isImageStillReferenced(
   const isExcluded = (kind: "products" | "banners", id: string) =>
     exclude?.kind === kind && (exclude.id === id || Boolean(exclude.ids?.has(id)));
   const usedInProducts = state.products.some(
-    (p) => p.image_url === imageUrl && !isExcluded("products", p.id),
+    (p) => getProductImages(p).includes(imageUrl) && !isExcluded("products", p.id),
   );
   if (usedInProducts) return true;
   const usedInBanners = state.banners.some(
@@ -379,41 +411,89 @@ function isImageStillReferenced(
   return state.profile.avatar === imageUrl;
 }
 
-export async function upsertProduct(product: Product, previousImageUrl?: string): Promise<Product> {
+export async function upsertProduct(
+  product: Product,
+  previousImageUrls: string | string[] = [],
+): Promise<Product> {
   const client = requireSupabase();
-  const payload = toProductPayload(product, true);
+  const payload = toProductPayload(product, true, true);
   const { data, error } = await client
     .from("products")
     .upsert(payload, { onConflict: "id" })
     .select(PRODUCT_SELECT_COLUMNS)
     .single();
 
+  const previousList = Array.isArray(previousImageUrls)
+    ? previousImageUrls
+    : previousImageUrls
+      ? [previousImageUrls]
+      : [];
+  const currentSet = new Set(getProductImages(product));
+
   if (error) {
     const msg = error.message || "";
-    const missingRentalCol =
-      error.code === "42703" ||
-      error.code === "PGRST204" ||
-      msg.includes("listing_type") ||
-      msg.includes("rental_");
-    if (missingRentalCol) {
-      if ((product.listing_type ?? "sale") !== "sale") {
+    const missingRentalCol = msg.includes("listing_type") || msg.includes("rental_");
+    const missingImagesCol = msg.includes("images");
+    const missingSchemaCol =
+      error.code === "42703" || error.code === "PGRST204" || missingRentalCol || missingImagesCol;
+    if (missingSchemaCol) {
+      if (missingRentalCol && (product.listing_type ?? "sale") !== "sale") {
         throw new Error(
           "As colunas de aluguel ainda não existem no Supabase. Execute o arquivo supabase_rental_migration.sql no SQL Editor do Supabase.",
         );
       }
-      const legacyPayload = toProductPayload(product, false);
-      const retry = await client
-        .from("products")
-        .upsert(legacyPayload, { onConflict: "id" })
-        .select(PRODUCT_SELECT_COLUMNS_LEGACY)
-        .single();
-      if (retry.error || !retry.data) {
-        throw new Error(`Erro ao salvar produto: ${retry.error?.message ?? "resposta vazia"}`);
+      // Só remove `images` se a própria coluna `images` estiver ausente no banco;
+      // se o erro for apenas das colunas de aluguel, preserva `images` no upsert.
+      const fallbackAttempts: Array<{ includeRental: boolean; includeImages: boolean; select: string }> =
+        missingRentalCol && !missingImagesCol
+          ? [
+              { includeRental: false, includeImages: true, select: PRODUCT_SELECT_COLUMNS_NO_RENTAL },
+              { includeRental: false, includeImages: false, select: PRODUCT_SELECT_COLUMNS_LEGACY },
+            ]
+          : missingImagesCol && !missingRentalCol
+            ? [
+                { includeRental: true, includeImages: false, select: PRODUCT_SELECT_COLUMNS_NO_IMAGES },
+                { includeRental: false, includeImages: false, select: PRODUCT_SELECT_COLUMNS_LEGACY },
+              ]
+            : [
+                { includeRental: false, includeImages: true, select: PRODUCT_SELECT_COLUMNS_NO_RENTAL },
+                { includeRental: false, includeImages: false, select: PRODUCT_SELECT_COLUMNS_LEGACY },
+              ];
+
+      let retryData: ProductRow | null = null;
+      let retryError = error;
+      let usedIncludeImages = true;
+      for (const attempt of fallbackAttempts) {
+        const retryPayload = toProductPayload(product, attempt.includeRental, attempt.includeImages);
+        const retry = await client
+          .from("products")
+          .upsert(retryPayload, { onConflict: "id" })
+          .select(attempt.select)
+          .single();
+        if (!retry.error && retry.data) {
+          retryData = retry.data as unknown as ProductRow;
+          usedIncludeImages = attempt.includeImages;
+          break;
+        }
+        if (retry.error) {
+          retryError = retry.error;
+        }
       }
-      if (previousImageUrl && previousImageUrl !== legacyPayload.image_url) {
-        await deleteStoreImage(previousImageUrl);
+
+      if (!retryData) {
+        throw new Error(`Erro ao salvar produto: ${retryError?.message ?? "resposta vazia"}`);
       }
-      return mapProductRow(retry.data as ProductRow);
+      const removedUrls = previousList.filter((url) => url && !currentSet.has(url));
+      if (removedUrls.length > 0) {
+        await deleteStoreImages(removedUrls);
+      }
+      const mapped = mapProductRow(retryData);
+      return usedIncludeImages
+        ? mapped
+        : {
+            ...mapped,
+            images: getProductImages(product),
+          };
     }
     throw new Error(`Erro ao salvar produto: ${error.message}`);
   }
@@ -422,14 +502,15 @@ export async function upsertProduct(product: Product, previousImageUrl?: string)
     throw new Error("Erro ao salvar produto: resposta vazia");
   }
 
-  if (previousImageUrl && previousImageUrl !== payload.image_url) {
-    await deleteStoreImage(previousImageUrl);
+  const removedUrls = previousList.filter((url) => url && !currentSet.has(url));
+  if (removedUrls.length > 0) {
+    await deleteStoreImages(removedUrls);
   }
 
   return mapProductRow(data as ProductRow);
 }
 
-export async function removeProduct(id: string, imageUrlToClean?: string): Promise<void> {
+export async function removeProduct(id: string, imageUrlsToClean: string | string[] = []): Promise<void> {
   const client = requireSupabase();
   const { error } = await client
     .from("products")
@@ -439,8 +520,13 @@ export async function removeProduct(id: string, imageUrlToClean?: string): Promi
   if (error) {
     throw new Error(`Erro ao excluir produto: ${error.message}`);
   }
-  if (imageUrlToClean) {
-    await deleteStoreImage(imageUrlToClean);
+  const cleanList = Array.isArray(imageUrlsToClean)
+    ? imageUrlsToClean
+    : imageUrlsToClean
+      ? [imageUrlsToClean]
+      : [];
+  if (cleanList.length > 0) {
+    await deleteStoreImages(cleanList);
   }
 }
 
@@ -766,14 +852,16 @@ export function useStore(options?: { scope?: StoreScope; enabled?: boolean }) {
         return;
       }
 
-      const oldUrl =
-        existing?.image_url &&
-        existing.image_url !== product.image_url &&
-        !isImageStillReferenced(existing.image_url, data, { kind: "products", id: existing.id })
-          ? existing.image_url
-          : undefined;
+      const nextImages = new Set(getProductImages(product));
+      const oldUrls = existing
+        ? getProductImages(existing).filter(
+            (url) =>
+              !nextImages.has(url) &&
+              !isImageStillReferenced(url, data, { kind: "products", id: existing.id }),
+          )
+        : [];
 
-      const saved = await upsertProduct(product, oldUrl);
+      const saved = await upsertProduct(product, oldUrls);
       setData((prev) => ({
         ...prev,
         products: prev.products.some((p) => p.id === saved.id)
@@ -819,13 +907,13 @@ export function useStore(options?: { scope?: StoreScope; enabled?: boolean }) {
         return;
       }
 
-      const cleanUrl =
-        existing?.image_url &&
-        !isImageStillReferenced(existing.image_url, data, { kind: "products", id })
-          ? existing.image_url
-          : undefined;
+      const cleanUrls = existing
+        ? getProductImages(existing).filter(
+            (url) => !isImageStillReferenced(url, data, { kind: "products", id }),
+          )
+        : [];
 
-      await removeProduct(id, cleanUrl);
+      await removeProduct(id, cleanUrls);
       setData((prev) => ({
         ...prev,
         products: prev.products.filter((p) => p.id !== id),
@@ -878,8 +966,8 @@ export function useStore(options?: { scope?: StoreScope; enabled?: boolean }) {
       const urlsToClean = Array.from(
         new Set(
           data.products
-            .filter((p) => idSet.has(p.id) && Boolean(p.image_url))
-            .map((p) => p.image_url)
+            .filter((p) => idSet.has(p.id))
+            .flatMap((p) => getProductImages(p))
             .filter(
               (url) => !isImageStillReferenced(url, data, { kind: "products", ids: idSet }),
             ),
